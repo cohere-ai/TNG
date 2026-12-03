@@ -14,9 +14,7 @@ use crate::config::ra::AttestArgs;
 use crate::config::ra::VerifierArgs;
 use crate::config::ra::{RaArgs, VerifyArgs};
 #[cfg(unix)]
-use crate::tunnel::attestation_metrics::{
-    AttestationMetrics, AttestationOperation, AttestationProtocol,
-};
+use crate::tunnel::attestation_metrics::AttestationMetrics;
 use rats_cert::tee::claims::Claims;
 #[cfg(unix)]
 use rats_cert::tee::{AttesterPipeline, GenericAttester};
@@ -168,11 +166,8 @@ impl RaContext {
         let Self::AttestAndVerify { attest, verify } = self else {
             bail!("self_check requires both attest and verify");
         };
-        // Keep the operation counter, but export startup state as a gauge as well: a counter
-        // born at 1 on every restart never increases and GMP stores its first value as zero.
-        let attempt = verify
-            .attestation_metrics()
-            .start(AttestationOperation::Verify, AttestationProtocol::Ohttp);
+        // Report the result only as a gauge, not in the operation counters: a counter born at 1
+        // on every restart never increases and GMP stores its first value as zero.
         let (prepared, _) = attest.prepare(self_check_claims).await;
         let result = self_check(
             attest.as_ref(),
@@ -185,7 +180,6 @@ impl RaContext {
             .attestation_metrics()
             .record_startup_result(result.is_ok());
         result?;
-        attempt.mark_succeeded();
         tracing::info!("Self-attestation passed");
         Ok(())
     }

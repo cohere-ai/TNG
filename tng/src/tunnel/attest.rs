@@ -19,6 +19,7 @@ use rats_cert::tee::GenericConverter;
 use serde::{Deserialize, Serialize};
 
 use crate::error::AttestError;
+use crate::tunnel::attestation_metrics::AttemptTracker;
 use crate::tunnel::attestation_result::AttestationResult;
 use crate::tunnel::provider::{ProviderType, TngToken};
 use crate::tunnel::utils::maybe_cached::Expire;
@@ -177,25 +178,6 @@ where
     }
 }
 
-/// A nonce fetch in progress; dropping it without [`Self::succeeded`] records a failure, so a
-/// fetch cut short by a timeout still counts.
-pub trait ChallengeAttempt {
-    fn succeeded(self);
-}
-
-impl ChallengeAttempt for () {
-    fn succeeded(self) {}
-}
-
-#[cfg(unix)]
-impl ChallengeAttempt for Option<crate::tunnel::attestation_metrics::AttestationAttempt> {
-    fn succeeded(self) {
-        if let Some(attempt) = self {
-            attempt.mark_succeeded();
-        }
-    }
-}
-
 /// One configured verifier as a request sees it: its provider and, for background check, where to
 /// fetch the nonce (`None` is passport).
 pub type Proposer<'a> = (ProviderType, Option<&'a dyn ChallengeSource>);
@@ -204,19 +186,19 @@ pub type Proposer<'a> = (ProviderType, Option<&'a dyn ChallengeSource>);
 /// background check concurrently. A failed fetch only drops its own proposal, so an outage at one
 /// attestation service does not block peers using another. No proposers is an empty request.
 ///
-/// `start_challenge` starts a metrics record before each nonce fetch; the attempt counts as failed
-/// unless the fetch succeeds. Pass `|| ()` to record nothing.
-pub async fn make_request<A: ChallengeAttempt>(
+/// Each nonce fetch is tracked by its own clone of `attempt_tracker`.
+pub async fn make_request(
     proposers: &[Proposer<'_>],
-    start_challenge: impl Fn() -> A,
+    attempt_tracker: AttemptTracker,
 ) -> Result<AttestRequest> {
-    let start_challenge = &start_challenge;
+    let attempt_tracker = &attempt_tracker;
     let proposals: Vec<AttestProposal> = futures::future::join_all(proposers.iter().map(
         |&(provider, nonce_source)| async move {
             let Some(nonce_source) = nonce_source else {
                 return Some(AttestProposal::Passport { provider });
             };
-            let attempt = start_challenge();
+            let mut attempt_tracker = attempt_tracker.clone();
+            attempt_tracker.mark_started();
             let nonce = tokio_time::timeout(NONCE_TIMEOUT, nonce_source.get_nonce())
                 .await
                 .unwrap_or_else(|_| Err(anyhow!("timed out fetching the nonce")))
@@ -228,13 +210,14 @@ pub async fn make_request<A: ChallengeAttempt>(
                 });
             match nonce {
                 Ok(challenge_token) => {
-                    attempt.succeeded();
+                    attempt_tracker.mark_succeeded();
                     Some(AttestProposal::BackgroundCheck {
                         provider,
                         challenge_token,
                     })
                 }
                 Err(error) => {
+                    attempt_tracker.mark_failed();
                     tracing::warn!(%provider, ?error, "Dropping background-check proposal");
                     None
                 }
@@ -272,11 +255,15 @@ pub trait Verifier: Send + Sync {
 /// An empty request accepts only `Ok(None)`. A non-empty request accepts only an answer whose
 /// `(model, provider)` was proposed, checked by the verifier with that key against the claims
 /// `expected_claims` builds for the matched proposal.
+///
+/// `attempt_tracker` is started just before the verifier runs, so a peer that answered with an
+/// error, nothing, or a scheme that was not proposed is not counted as a failed verification.
 pub async fn check_response(
     sent: &AttestRequest,
     got: &AttestResponse,
     verifiers: &[&dyn Verifier],
     expected_claims: impl Fn(&AttestProposal) -> Result<Claims>,
+    mut attempt_tracker: AttemptTracker,
 ) -> Result<Option<AttestationResult>> {
     if sent.proposals.is_empty() {
         return match got {
@@ -305,14 +292,16 @@ pub async fn check_response(
         .find(|v| v.key() == (model, provider))
         .with_context(|| format!("no verifier is configured for ({model}, {provider})"))?;
     let expected = expected_claims(proposal)?;
-    match output {
+    attempt_tracker.mark_started();
+    let result = match output {
         AttestOutput::BackgroundCheck { evidence, .. } => {
             verifier.verify_evidence(evidence, expected).await
         }
         AttestOutput::Passport { token, .. } => verifier.verify_token(token, expected).await,
     }
-    .context("evidence conversion or verification failed")
-    .map(Some)
+    .context("evidence conversion or verification failed")?;
+    attempt_tracker.mark_succeeded();
+    Ok(Some(result))
 }
 
 /// The local attester, which answers proposals for its own `(model, provider)`.
@@ -363,11 +352,15 @@ impl Prepared {
 /// `claims(verifier_nonce)`. Passport returns the `prepared` token and never mints; a missing
 /// or expired token is [`AttestError::Unavailable`], as is an attester or claims failure.
 /// Every other error is a request this side will not answer.
+///
+/// `attempt_tracker` is started just before the attester's work, so a request this side will not
+/// answer is not counted as a failure to attest.
 pub async fn respond(
     request: &AttestRequest,
     attester: Option<&dyn Attester>,
     prepared: &Prepared,
     claims: impl Fn(&str) -> Result<Claims>,
+    mut attempt_tracker: AttemptTracker,
 ) -> AttestResponse {
     let Some(proposal) = pick_proposal(&request.proposals, attester.map(|a| a.key()))? else {
         return Ok(None);
@@ -388,21 +381,33 @@ pub async fn respond(
                     return Err(AttestError::Unavailable);
                 }
             };
+            attempt_tracker.mark_started();
             match attester.produce_evidence(claims).await {
-                Ok(evidence) => evidence_response(*provider, evidence),
+                Ok(evidence) => {
+                    attempt_tracker.mark_succeeded();
+                    evidence_response(*provider, evidence)
+                }
                 Err(error) => {
+                    attempt_tracker.mark_failed();
                     tracing::error!(?error, "Failed to produce background-check evidence");
                     Err(AttestError::Unavailable)
                 }
             }
         }
-        AttestProposal::Passport { .. } => match prepared.unexpired_token() {
-            Some(token) => token_response(token.provider_type(), token.as_str()),
-            None => {
-                tracing::error!("no unexpired prepared passport token");
-                Err(AttestError::Unavailable)
+        AttestProposal::Passport { .. } => {
+            attempt_tracker.mark_started();
+            match prepared.unexpired_token() {
+                Some(token) => {
+                    attempt_tracker.mark_succeeded();
+                    token_response(token.provider_type(), token.as_str())
+                }
+                None => {
+                    attempt_tracker.mark_failed();
+                    tracing::error!("no unexpired prepared passport token");
+                    Err(AttestError::Unavailable)
+                }
             }
-        },
+        }
     }
 }
 
@@ -458,13 +463,28 @@ pub async fn self_check(
     verifiers: &[&dyn Verifier],
 ) -> Result<()> {
     tokio_time::timeout(SELF_CHECK_TIMEOUT, async {
-        let request = make_request(proposers, || ()).await?;
-        let response = respond(&request, Some(attester), prepared, self_check_claims).await;
-        check_response(&request, &response, verifiers, |proposal| {
+        let request = make_request(proposers, AttemptTracker::disabled()).await?;
+        let response = respond(
+            &request,
+            Some(attester),
+            prepared,
+            self_check_claims,
+            AttemptTracker::disabled(),
+        )
+        .await;
+        let expected_claims = |proposal: &AttestProposal| {
             proposal
                 .challenge_token()
                 .map_or_else(|| Ok(Claims::new()), self_check_claims)
-        })
+        };
+        let attempt_tracker = AttemptTracker::disabled();
+        check_response(
+            &request,
+            &response,
+            verifiers,
+            expected_claims,
+            attempt_tracker,
+        )
         .await
     })
     .await
@@ -487,6 +507,9 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::tunnel::attestation_metrics::{
+        AttestationOperation, AttestationProtocol, TestMetrics,
+    };
     use serde_json::json;
 
     #[test]
@@ -602,10 +625,17 @@ mod tests {
 
     const FAILING_BC: FailingAttester = FailingAttester(Model::BackgroundCheck);
 
-    #[tokio::test]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn respond_acks_an_empty_list_and_rejects_one_it_cannot_answer() {
         let none = Prepared::default();
-        let ack = respond(&request(vec![]), None, &none, unused_claims).await;
+        let ack = respond(
+            &request(vec![]),
+            None,
+            &none,
+            unused_claims,
+            AttemptTracker::disabled(),
+        )
+        .await;
         assert_eq!(ack, Ok(None));
 
         let err = respond(
@@ -613,43 +643,61 @@ mod tests {
             None,
             &none,
             unused_claims,
+            AttemptTracker::disabled(),
         )
         .await
         .unwrap_err();
         assert!(matches!(err, AttestError::NotConfigured));
 
+        // A request this side will not answer never reaches the attester, so nothing is counted.
+        let (metrics, attempt_tracker) = tracked(AttestationOperation::Generate);
         let err = respond(
             &request(vec![bc(COCO, "")]),
             Some(&FAILING_BC),
             &none,
             unused_claims,
+            attempt_tracker,
         )
         .await
         .unwrap_err();
         assert!(matches!(err, AttestError::MissingNonce));
+        assert_eq!(metrics.counts(), (0, 0));
     }
 
-    #[tokio::test]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn respond_fails_closed_when_attesting_is_unavailable() {
+        let (metrics, attempt_tracker) = tracked(AttestationOperation::Generate);
         let resp = respond(
             &request(vec![bc(COCO, "n")]),
             Some(&FAILING_BC),
             &Prepared::default(),
             |_| Ok(Claims::new()),
+            attempt_tracker,
         )
         .await;
         assert_eq!(resp, Err(AttestError::Unavailable));
+        assert_eq!(metrics.counts(), (1, 1));
 
         let passport = request(vec![AttestProposal::Passport { provider: COCO }]);
         let attester: Option<&dyn Attester> = Some(&FailingAttester(Model::Passport));
         for prepared in [Prepared::default(), prepared_with_exp(now_secs() - 1)] {
-            let resp = respond(&passport, attester, &prepared, unused_claims).await;
+            let attempt_tracker = AttemptTracker::disabled();
+            let resp = respond(
+                &passport,
+                attester,
+                &prepared,
+                unused_claims,
+                attempt_tracker,
+            )
+            .await;
             assert_eq!(resp, Err(AttestError::Unavailable));
         }
 
         let fresh = prepared_with_exp(now_secs() + 3600);
-        let resp = respond(&passport, attester, &fresh, unused_claims).await;
+        let (metrics, attempt_tracker) = tracked(AttestationOperation::Generate);
+        let resp = respond(&passport, attester, &fresh, unused_claims, attempt_tracker).await;
         assert!(matches!(resp, Ok(Some(AttestOutput::Passport { .. }))));
+        assert_eq!(metrics.counts(), (1, 0));
     }
 
     #[test]
@@ -728,7 +776,7 @@ mod tests {
                 (COCO, None),
                 (ITA, Some(&HungNonce)),
             ],
-            || (),
+            AttemptTracker::disabled(),
         )
         .await
         .unwrap();
@@ -737,11 +785,11 @@ mod tests {
             vec![bc(ITA, "n"), AttestProposal::Passport { provider: COCO }]
         );
         assert_eq!(
-            make_request(&[], || ()).await.unwrap(),
+            make_request(&[], AttemptTracker::disabled()).await.unwrap(),
             AttestRequest::default()
         );
 
-        let err = make_request(&[(COCO, Some(&down))], || ())
+        let err = make_request(&[(COCO, Some(&down))], AttemptTracker::disabled())
             .await
             .unwrap_err();
         assert!(err.to_string().contains("any"), "{err}");
@@ -810,12 +858,12 @@ mod tests {
         let check = |got| {
             let sent = &sent;
             async move {
-                check_response(sent, &got, &[&UnusedVerifier], |p| {
-                    bail!("claims for {:?}", p.challenge_token())
-                })
-                .await
-                .unwrap_err()
-                .to_string()
+                let claims = |p: &AttestProposal| bail!("claims for {:?}", p.challenge_token());
+                let attempt_tracker = AttemptTracker::disabled();
+                check_response(sent, &got, &[&UnusedVerifier], claims, attempt_tracker)
+                    .await
+                    .unwrap_err()
+                    .to_string()
             }
         };
         assert!(check(evidence_response(ITA, json!({})))
@@ -912,24 +960,66 @@ mod tests {
     #[tokio::test]
     async fn empty_request_accepts_only_an_ack() {
         let sent = AttestRequest::default();
-        assert!(check_response(&sent, &Ok(None), &[], |_| bail!("unused"))
-            .await
-            .unwrap()
-            .is_none());
+        let unused = |_: &AttestProposal| bail!("unused");
+        assert!(
+            check_response(&sent, &Ok(None), &[], unused, AttemptTracker::disabled())
+                .await
+                .unwrap()
+                .is_none()
+        );
         let err = check_response(
             &sent,
             &evidence_response(ProviderType::Coco, json!({})),
             &[],
-            |_| bail!("unused"),
+            unused,
+            AttemptTracker::disabled(),
         )
         .await
         .unwrap_err();
         assert!(err.to_string().contains("unsolicited"));
-        let err = check_response(&sent, &Err(AttestError::Unavailable), &[], |_| {
-            bail!("unused")
-        })
+        let err = check_response(
+            &sent,
+            &Err(AttestError::Unavailable),
+            &[],
+            unused,
+            AttemptTracker::disabled(),
+        )
         .await
         .unwrap_err();
         assert!(err.to_string().contains("attestation unavailable"));
+    }
+
+    /// Fresh metrics and a tracker for `operation` that records into them.
+    fn tracked(operation: AttestationOperation) -> (TestMetrics, AttemptTracker) {
+        let metrics = TestMetrics::new();
+        let attempt_tracker = AttemptTracker::new(
+            Some(&metrics.metrics),
+            operation,
+            AttestationProtocol::Ohttp,
+        );
+        (metrics, attempt_tracker)
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn check_response_counts_only_the_verifier_call() {
+        let sent = AttestRequest {
+            proposals: vec![bc(COCO, "n")],
+        };
+        let counts = |got: AttestResponse| {
+            let sent = &sent;
+            async move {
+                let (metrics, attempt_tracker) = tracked(AttestationOperation::Verify);
+                let claims = |_: &AttestProposal| self_check_claims("n");
+                let _ =
+                    check_response(sent, &got, &[&ClaimsVerifier], claims, attempt_tracker).await;
+                metrics.counts()
+            }
+        };
+
+        // A refusal never reaches the verifier, so nothing is counted.
+        assert_eq!(counts(Err(AttestError::NoCompatibleProposal)).await, (0, 0));
+        let accepted = serde_json::Value::from(self_check_claims("n").unwrap());
+        assert_eq!(counts(evidence_response(COCO, accepted)).await, (1, 0));
+        assert_eq!(counts(evidence_response(COCO, json!({}))).await, (1, 1));
     }
 }

@@ -33,6 +33,7 @@ use crate::{
     error::CheckErrorResponse as _,
     tunnel::{
         attest::{check_response, make_request},
+        attestation_metrics::AttemptTracker,
         ohttp::protocol::{
             metadata::{Metadata, ServerKeyConfigHint, METADATA_MAX_LEN},
             userdata::ServerUserData,
@@ -178,24 +179,22 @@ impl OHttpClientInner {
     async fn create_key_store_value(&self) -> Result<(KeyStoreValue, Expire)> {
         let verify_ctx_set = self.ra_context.verify_ctx_set();
         #[cfg(unix)]
-        let attestation_attempt = verify_ctx_set.map(|set| {
-            set.attestation_metrics()
-                .start(AttestationOperation::Verify, AttestationProtocol::Ohttp)
-        });
+        let (challenge_tracker, verify_tracker) = {
+            let metrics = verify_ctx_set.map(|set| set.attestation_metrics());
+            let protocol = AttestationProtocol::Ohttp;
+            (
+                AttemptTracker::new(metrics, AttestationOperation::Challenge, protocol),
+                AttemptTracker::new(metrics, AttestationOperation::Verify, protocol),
+            )
+        };
+        #[cfg(not(unix))]
+        let (challenge_tracker, verify_tracker) =
+            (AttemptTracker::disabled(), AttemptTracker::disabled());
 
         let proposers = verify_ctx_set
             .map(|set| set.proposers())
             .unwrap_or_default();
-        #[cfg(unix)]
-        let attest_request = make_request(&proposers, || {
-            verify_ctx_set.map(|set| {
-                set.attestation_metrics()
-                    .start(AttestationOperation::Challenge, AttestationProtocol::Ohttp)
-            })
-        })
-        .await?;
-        #[cfg(not(unix))]
-        let attest_request = make_request(&proposers, || ()).await?;
+        let attest_request = make_request(&proposers, challenge_tracker).await?;
         let response = self
             .get_hpke_configuration(KeyConfigRequest {
                 attest_request: attest_request.clone(),
@@ -215,13 +214,9 @@ impl OHttpClientInner {
                 }
                 .to_claims()
             },
+            verify_tracker,
         )
         .await?;
-
-        #[cfg(unix)]
-        if let Some(attempt) = attestation_attempt {
-            attempt.mark_succeeded();
-        }
 
         let mut expire = Expire::from_timestamp(server_key_config.expire_timestamp)?;
         if let Some(result) = &server_attestation_result {

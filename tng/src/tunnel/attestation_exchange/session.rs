@@ -8,7 +8,7 @@ use crate::tunnel::attest::{
     check_response, make_request, respond, AttestProposal, AttestRequest, AttestResponse, Attester,
     Prepared, Proposer, Verifier,
 };
-use crate::tunnel::attestation_metrics::AttestationAttempt;
+use crate::tunnel::attestation_metrics::AttemptTracker;
 use crate::tunnel::attestation_result::AttestationResult;
 use crate::tunnel::cert_verifier::TngCommonCertVerifier;
 use crate::tunnel::ra_context::{RaContext, VerifyContextSet};
@@ -40,23 +40,12 @@ pub struct ExchangeResources<'a> {
 }
 
 impl ExchangeResources<'_> {
-    fn start(&self, operation: AttestationOperation) -> Option<AttestationAttempt> {
-        self.attestation_metrics
-            .map(|metrics| metrics.start(operation, AttestationProtocol::RatsTls))
-    }
-
-    fn start_if(
-        &self,
-        applies: bool,
-        operation: AttestationOperation,
-    ) -> Option<AttestationAttempt> {
-        applies.then(|| self.start(operation)).flatten()
-    }
-}
-
-fn mark_succeeded(attempt: Option<AttestationAttempt>) {
-    if let Some(attempt) = attempt {
-        attempt.mark_succeeded();
+    fn attempt_tracker(&self, operation: AttestationOperation) -> AttemptTracker {
+        AttemptTracker::new(
+            self.attestation_metrics,
+            operation,
+            AttestationProtocol::RatsTls,
+        )
     }
 }
 
@@ -179,10 +168,8 @@ where
     R: AsyncRead + Unpin,
     W: AsyncWrite + Unpin,
 {
-    let my_req = make_request(&resources.proposers, || {
-        resources.start(AttestationOperation::Challenge)
-    })
-    .await?;
+    let attempt_tracker = resources.attempt_tracker(AttestationOperation::Challenge);
+    let my_req = make_request(&resources.proposers, attempt_tracker).await?;
 
     let (write_res, read_res) = tokio::join!(write_request(wr, &my_req), read_request(rd));
     write_res?;
@@ -197,14 +184,7 @@ where
         Err(e) => return Err(e),
     };
 
-    let generate = resources.start_if(
-        !peer_req.proposals.is_empty(),
-        AttestationOperation::Generate,
-    );
     let outgoing = produce_outgoing(&resources, &peer_req).await;
-    if matches!(outgoing, Ok(Some(_))) {
-        mark_succeeded(generate);
-    }
     let failed = outgoing.as_ref().err().cloned();
 
     let (write_res, read_res) = tokio::join!(write_response(wr, &outgoing), read_response(rd));
@@ -215,22 +195,27 @@ where
         bail!("failed to attest to peer: {error}");
     }
 
-    let verify = resources.start_if(!my_req.proposals.is_empty(), AttestationOperation::Verify);
-    let result = verify_incoming(&my_req, &resources, &incoming).await?;
-    mark_succeeded(verify);
-    Ok(result)
+    verify_incoming(&my_req, &resources, &incoming).await
 }
 
 async fn produce_outgoing(
     resources: &ExchangeResources<'_>,
     peer: &AttestRequest,
 ) -> AttestResponse {
-    respond(peer, resources.attester, &resources.prepared, |nonce| {
+    let claims = |nonce: &str| {
         let own_spki = resources
             .own_spki_der
             .context("attesting side has no snapshotted certificate")?;
         background_check_claims(own_spki, nonce, &resources.exporter)
-    })
+    };
+    let attempt_tracker = resources.attempt_tracker(AttestationOperation::Generate);
+    respond(
+        peer,
+        resources.attester,
+        &resources.prepared,
+        claims,
+        attempt_tracker,
+    )
     .await
 }
 
@@ -239,7 +224,7 @@ async fn verify_incoming(
     resources: &ExchangeResources<'_>,
     incoming: &AttestResponse,
 ) -> Result<Option<AttestationResult>> {
-    check_response(sent, incoming, &resources.verifiers, |proposal| {
+    let expected_claims = |proposal: &AttestProposal| {
         let peer_spki = resources
             .peer_spki_der
             .context("verifying side has no peer certificate")?;
@@ -257,7 +242,15 @@ async fn verify_incoming(
             }
             .to_claims(),
         }
-    })
+    };
+    let attempt_tracker = resources.attempt_tracker(AttestationOperation::Verify);
+    check_response(
+        sent,
+        incoming,
+        &resources.verifiers,
+        expected_claims,
+        attempt_tracker,
+    )
     .await
 }
 
