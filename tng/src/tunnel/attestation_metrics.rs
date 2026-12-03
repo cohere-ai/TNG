@@ -72,19 +72,6 @@ impl AttestationMetrics {
         }
     }
 
-    pub fn start(
-        &self,
-        operation: AttestationOperation,
-        protocol: AttestationProtocol,
-    ) -> AttestationAttempt {
-        AttestationAttempt {
-            metrics: self.clone(),
-            operation,
-            protocol,
-            succeeded: false,
-        }
-    }
-
     /// Record only a completed self-check, so a restart does not clear an earlier failure.
     pub fn record_startup_result(&self, success: bool) {
         let attributes = self
@@ -116,23 +103,131 @@ impl AttestationMetrics {
     }
 }
 
-pub struct AttestationAttempt {
-    metrics: AttestationMetrics,
-    operation: AttestationOperation,
-    protocol: AttestationProtocol,
-    succeeded: bool,
+/// Tracks one attempt at an attestation step in the attestation metrics.
+///
+/// Nothing is recorded until [`Self::mark_started`]. Once started, the attempt is recorded exactly
+/// once: as a success by [`Self::mark_succeeded`], or as a failure by [`Self::mark_failed`] or by
+/// being dropped unmarked, such as on an early return or a timeout. A clone is a fresh, unstarted
+/// tracker for the same step. Without metrics it records nothing.
+pub struct AttemptTracker {
+    target: Option<(
+        AttestationMetrics,
+        AttestationOperation,
+        AttestationProtocol,
+    )>,
+    started: bool,
 }
 
-impl AttestationAttempt {
+impl AttemptTracker {
+    pub fn new(
+        metrics: Option<&AttestationMetrics>,
+        operation: AttestationOperation,
+        protocol: AttestationProtocol,
+    ) -> Self {
+        Self {
+            target: metrics.map(|metrics| (metrics.clone(), operation, protocol)),
+            started: false,
+        }
+    }
+
+    pub fn disabled() -> Self {
+        Self {
+            target: None,
+            started: false,
+        }
+    }
+
+    pub fn mark_started(&mut self) {
+        self.started = true;
+    }
+
     pub fn mark_succeeded(mut self) {
-        self.succeeded = true;
+        self.record(true);
+    }
+
+    pub fn mark_failed(mut self) {
+        self.record(false);
+    }
+
+    fn record(&mut self, succeeded: bool) {
+        if !std::mem::take(&mut self.started) {
+            return;
+        }
+        if let Some((metrics, operation, protocol)) = &self.target {
+            metrics.record(*operation, *protocol, succeeded);
+        }
     }
 }
 
-impl Drop for AttestationAttempt {
+impl Clone for AttemptTracker {
+    fn clone(&self) -> Self {
+        Self {
+            target: self.target.clone(),
+            started: false,
+        }
+    }
+}
+
+impl Drop for AttemptTracker {
     fn drop(&mut self) {
-        self.metrics
-            .record(self.operation, self.protocol, self.succeeded);
+        self.record(false);
+    }
+}
+
+/// Attestation metrics that export once, when [`Self::counts`] shuts them down, so a test can
+/// read the final counts straight away.
+#[cfg(test)]
+pub(crate) struct TestMetrics {
+    pub(crate) metrics: AttestationMetrics,
+    provider: opentelemetry_sdk::metrics::SdkMeterProvider,
+    exported: std::sync::mpsc::Receiver<(String, u64)>,
+}
+
+#[cfg(test)]
+impl TestMetrics {
+    pub(crate) fn new() -> Self {
+        use crate::observability::metric::{
+            instance::MetricExporterInstance,
+            simple_exporter::{SimpleMetric, SimpleMetricExporter},
+        };
+
+        let (sender, exported) = std::sync::mpsc::channel();
+        let exporter: Arc<dyn SimpleMetricExporter + Send + Sync> =
+            Arc::new(move |metrics: &[SimpleMetric]| {
+                for metric in metrics {
+                    if let Some(value) = metric.value.as_u64() {
+                        let _ = sender.send((metric.name.clone(), value));
+                    }
+                }
+                Ok(())
+            });
+        let provider = MetricExporterInstance::Simple(3600, exporter).into_sdk_meter_provider();
+        let metrics = AttestationMetrics::new(&provider.meter("tng"), Arc::new(IndexMap::new()));
+        Self {
+            metrics,
+            provider,
+            exported,
+        }
+    }
+
+    /// Shuts the metrics down and returns `(attempts, failures)` across all series.
+    pub(crate) fn counts(self) -> (u64, u64) {
+        let Self {
+            metrics,
+            provider,
+            exported,
+        } = self;
+        drop(metrics);
+        drop(provider);
+        exported
+            .try_iter()
+            .fold((0, 0), |(total, failed), (name, value)| {
+                match name.as_str() {
+                    "tng_attestation_total" => (total + value, failed),
+                    "tng_attestation_failed" => (total, failed + value),
+                    _ => (total, failed),
+                }
+            })
     }
 }
 
@@ -165,7 +260,13 @@ mod tests {
             )])),
         );
 
-        drop(metrics.start(AttestationOperation::Verify, AttestationProtocol::Ohttp));
+        let mut attempt_tracker = AttemptTracker::new(
+            Some(&metrics),
+            AttestationOperation::Verify,
+            AttestationProtocol::Ohttp,
+        );
+        attempt_tracker.mark_started();
+        drop(attempt_tracker);
 
         tokio::time::sleep(std::time::Duration::from_secs(3)).await;
         let (value, attributes) = receiver

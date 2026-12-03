@@ -12,6 +12,7 @@ use rats_cert::tee::claims::Claims;
 
 use crate::error::TngError;
 use crate::tunnel::attest::{respond, Attester, Prepared};
+use crate::tunnel::attestation_metrics::AttemptTracker;
 use crate::tunnel::egress::protocol::ohttp::security::api::{KeyConfigSnapshot, OhttpServerApi};
 use crate::tunnel::egress::protocol::ohttp::security::context::TngStreamContext;
 use crate::tunnel::egress::protocol::ohttp::security::key_manager::KeyManager;
@@ -60,18 +61,13 @@ impl OhttpServerApi {
             attest_ctx.map(|a| a as &dyn Attester),
             prepared,
             |nonce| ohttp_claims(hpke_key_config, nonce),
+            AttemptTracker::new(
+                self.ra_context.attestation_metrics(),
+                AttestationOperation::Generate,
+                AttestationProtocol::Ohttp,
+            ),
         )
         .await;
-
-        if !attest_request.proposals.is_empty() {
-            if let Some(metrics) = self.ra_context.attestation_metrics() {
-                metrics.record(
-                    AttestationOperation::Generate,
-                    AttestationProtocol::Ohttp,
-                    matches!(attest_resp, Ok(Some(_))),
-                );
-            }
-        }
 
         Ok(IntoResponse::into_response(Json(KeyConfigResponse {
             hpke_key_config: hpke_key_config.clone(),
