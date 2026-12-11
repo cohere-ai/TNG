@@ -51,6 +51,7 @@ _DEFAULT_VERIFY: list = [
         "as_provider": "coco_builtin",
         "policy_ids": ["trustee_policy"],
         "required_tee_classes": ["cpu", "gpu"],
+        "token_duration_minutes": 60,
         "policy_source": {
             "base_url": "https://github.com/cohere-ai/integritee/releases/latest/download",
             "files": {
