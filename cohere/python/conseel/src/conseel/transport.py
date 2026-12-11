@@ -69,6 +69,7 @@ _DEFAULT_VERIFY: list = [
             },
         },
         "verifier_config": {"nvidia_verifier": {"type": "remote"}},
+        "token_duration_minutes": 60,
     },
 ]
 

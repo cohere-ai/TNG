@@ -528,6 +528,10 @@ pub enum ConverterArgs {
         /// Passed through to the attestation service's per-TEE verifier configuration
         #[serde(default, skip_serializing_if = "Option::is_none")]
         verifier_config: Option<serde_json::Value>,
+        /// Minutes each EAR token this service mints stays valid, the attestation service's 5 if
+        /// unset
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        token_duration_minutes: Option<std::num::NonZeroU32>,
     },
     Ita(ItaConverterArgs),
 }
@@ -1509,6 +1513,46 @@ mod tests {
             }) => assert_eq!(policy_dir, &None),
             _ => panic!("Expected a CocoBuiltin converter"),
         }
+    }
+
+    #[cfg(feature = "__coco-builtin-as")]
+    #[test]
+    fn test_coco_builtin_token_duration_minutes() {
+        let duration = |json: serde_json::Value| {
+            let ra_args: RaArgsUnchecked = serde_json::from_value(json)?;
+            match single_verify(&ra_args) {
+                Some(VerifyArgs::BackgroundCheck {
+                    converter:
+                        ConverterArgs::CocoBuiltin {
+                            token_duration_minutes,
+                            ..
+                        },
+                    ..
+                }) => Ok::<_, serde_json::Error>(token_duration_minutes.map(|m| m.get())),
+                _ => panic!("Expected a CocoBuiltin converter"),
+            }
+        };
+
+        let unset = json!({"verify": {"as_provider": "coco_builtin", "policy_ids": ["myorg"]}});
+        assert_eq!(duration(unset.clone()).unwrap(), None);
+        let ra_args: RaArgsUnchecked = serde_json::from_value(unset).unwrap();
+        assert!(!serde_json::to_string(&ra_args)
+            .unwrap()
+            .contains("token_duration_minutes"));
+
+        let set = json!({"verify": {
+            "as_provider": "coco_builtin",
+            "policy_ids": ["myorg"],
+            "token_duration_minutes": 60
+        }});
+        assert_eq!(duration(set).unwrap(), Some(60));
+
+        let zero = json!({"verify": {
+            "as_provider": "coco_builtin",
+            "policy_ids": ["myorg"],
+            "token_duration_minutes": 0
+        }});
+        assert!(duration(zero).is_err(), "a zero duration must be rejected");
     }
 
     #[cfg(feature = "__coco-builtin-as")]

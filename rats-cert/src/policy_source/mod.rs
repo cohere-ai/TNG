@@ -249,7 +249,7 @@ mod tests {
         publish_release(&server, V0_0_27.bundle, V0_0_27.cpu, V0_0_27.gpu).await;
         let (policies, mut current) = source.fetch_initial().await.unwrap();
         assert_eq!(policies["gpu"].as_bytes(), V0_0_27.gpu);
-        let converter = CocoBuiltinConverter::new("trustee_policy", &policies, None, &[])
+        let converter = CocoBuiltinConverter::new("trustee_policy", &policies, None, &[], None)
             .await
             .unwrap();
         let expiry = || converter.policies_expire_at.lock().unwrap().unwrap();

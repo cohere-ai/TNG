@@ -1,4 +1,5 @@
 use std::collections::BTreeMap;
+use std::num::NonZeroU32;
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
@@ -49,11 +50,14 @@ pub struct CocoBuiltinConverter {
 }
 
 impl CocoBuiltinConverter {
+    /// `token_duration_minutes` sets how long the EAR tokens this service mints stay valid; `None`
+    /// keeps the attestation service's default of 5 minutes.
     pub async fn new(
         policy_id: &str,
         policies: &TeeClassPolicies,
         verifier_config: Option<serde_json::Value>,
         required_tee_classes: &[String],
+        token_duration_minutes: Option<NonZeroU32>,
     ) -> Result<Self> {
         // `VerifierConfig` has private fields and only derives `Deserialize`, so pass-through
         // JSON is the only way to construct it.
@@ -69,10 +73,15 @@ impl CocoBuiltinConverter {
             // The default leaves `signer: None`, which makes the AS mint an ephemeral P-256
             // key and publish its public JWK in each token header. That is what lets the
             // verifier skip trust material entirely; see `CocoBuiltinVerifier`.
-            attestation_token_broker: EarTokenConfiguration {
-                // Upstream never bumps its crate version, so its default reads 0.1.0 forever.
-                build_name: format!("cohere-tng {}", env!("CARGO_PKG_VERSION")),
-                ..Default::default()
+            attestation_token_broker: {
+                let default = EarTokenConfiguration::default();
+                EarTokenConfiguration {
+                    // Upstream never bumps its crate version, so its default reads 0.1.0 forever.
+                    build_name: format!("cohere-tng {}", env!("CARGO_PKG_VERSION")),
+                    duration_min: token_duration_minutes
+                        .map_or(default.duration_min, |minutes| minutes.get().into()),
+                    ..default
+                }
             },
             verifier_config,
             storage_backend: StorageBackendConfig {
@@ -311,7 +320,7 @@ mod tests {
     }
 
     async fn converter() -> CocoBuiltinConverter {
-        CocoBuiltinConverter::new(TEST_POLICY_ID, &policies(), None, &[])
+        CocoBuiltinConverter::new(TEST_POLICY_ID, &policies(), None, &[], None)
             .await
             .expect("builtin converter should construct with in-memory storage")
     }
@@ -390,7 +399,8 @@ mod tests {
             TeeClassPolicies::from([("cpu".to_string(), "package policy\nnot rego".to_string())]);
 
         // Matched rather than `expect_err`, which would need `Debug` on the converter.
-        let err = match CocoBuiltinConverter::new(TEST_POLICY_ID, &policies, None, &[]).await {
+        let err = match CocoBuiltinConverter::new(TEST_POLICY_ID, &policies, None, &[], None).await
+        {
             Ok(_) => panic!("an unparseable policy should fail construction"),
             Err(err) => err,
         };
@@ -502,7 +512,7 @@ configuration := 2 if input.nvidia"#,
         policies: TeeClassPolicies,
         required_tee_classes: &[String],
     ) -> CocoBuiltinConverter {
-        CocoBuiltinConverter::new("test", &policies, None, required_tee_classes)
+        CocoBuiltinConverter::new("test", &policies, None, required_tee_classes, None)
             .await
             .expect("converter should construct")
     }
@@ -566,6 +576,32 @@ configuration := 2 if input.nvidia"#,
             matches!(err, Error::CocoBuiltinAsForeignTokenSigner),
             "got {err:?}"
         );
+    }
+
+    /// Tokens last 5 minutes unless the converter is given a duration.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    #[serial]
+    async fn a_token_lasts_the_configured_duration() {
+        let affirming = "hardware := 2\nexecutables := 3\nconfiguration := 2";
+        for (minutes, expected_seconds) in [(None, 5 * 60), (NonZeroU32::new(60), 60 * 60)] {
+            let policies = BTreeMap::from([
+                ("cpu".to_owned(), policy(affirming)),
+                ("gpu".to_owned(), gpu_presence_policy()),
+            ]);
+            let converter = CocoBuiltinConverter::new("test", &policies, None, &[], minutes)
+                .await
+                .expect("converter should construct");
+
+            let token = converter
+                .convert(&evidence_for(&report_data("dGVzdC1ub25jZS1kdXJhdGlvbg")).await)
+                .await
+                .expect("this host's evidence should convert");
+
+            let payload = payload_of(&token);
+            let lifetime =
+                payload["exp"].as_i64().expect("exp") - payload["iat"].as_i64().expect("iat");
+            assert_eq!(lifetime, expected_seconds, "duration {minutes:?}");
+        }
     }
 
     pub(super) fn payload_of(token: &CocoAsToken) -> serde_json::Value {
