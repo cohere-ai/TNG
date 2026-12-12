@@ -30,6 +30,14 @@ if [ -n "$PEERS" ]; then
     ' "$CONFIG" > "$tmp" && mv "$tmp" "$CONFIG"
 fi
 
+# Enable a KEM here only once every peer runs a version that supports it.
+if [ -n "$OHTTP_KEMS" ]; then
+    tmp=$(mktemp)
+    jq --arg kems "$OHTTP_KEMS" '
+        (.add_egress[] | select(.ohttp != null) | .ohttp.kems) = ($kems | split(","))
+    ' "$CONFIG" > "$tmp" && mv "$tmp" "$CONFIG"
+fi
+
 if [ -n "$TNG_METRIC_OTLP_ENDPOINT" ]; then
     case "$TNG_METRIC_OTLP_ENDPOINT" in
         http://127.0.0.1:*|http://opentelemetry-collector.opentelemetry.svc.cluster.local:4317|https://*)

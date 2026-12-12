@@ -146,6 +146,7 @@ pub struct OHttpSecurityLayer {
     tunnel_only_header_names: Vec<HeaderName>,
     body_field_headers: Vec<(String, HeaderName)>,
     key_refresh_before_expiry_seconds: Option<u64>,
+    require_kems: Vec<ohttp::hpke::Kem>,
     direct_forward_detector: Option<DirectForwardTrafficDetector>,
     runtime: TokioRuntime,
 }
@@ -257,6 +258,12 @@ impl OHttpSecurityLayer {
             tunnel_only_header_names,
             body_field_headers,
             key_refresh_before_expiry_seconds: ohttp_args.key_refresh_before_expiry_seconds,
+            require_kems: ohttp_args
+                .require_kems
+                .iter()
+                .copied()
+                .map(Into::into)
+                .collect(),
             direct_forward_detector,
             runtime,
         })
@@ -449,6 +456,7 @@ impl OHttpSecurityLayer {
                     base_url,
                     forward_headers,
                     self.key_refresh_before_expiry_seconds,
+                    self.require_kems.clone(),
                     self.runtime.clone(),
                 )
                 .await

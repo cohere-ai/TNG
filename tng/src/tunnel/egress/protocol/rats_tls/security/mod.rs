@@ -53,6 +53,9 @@ impl RatsTlsSecurityLayer {
 
             async {
                 let security_layer_stream = tls_acceptor.accept(stream).await?;
+                if let Some(metrics) = self.ra_context.attestation_metrics() {
+                    metrics.record_tls_key_exchange(security_layer_stream.get_ref().1);
+                }
 
                 let (security_layer_stream, attestation_result) = finish_rats_tls_server(
                     security_layer_stream,

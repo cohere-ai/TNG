@@ -47,8 +47,9 @@ impl OhttpServer {
         ohttp_args: OHttpArgs,
         runtime: TokioRuntime,
     ) -> Result<Self> {
+        let kems = ohttp_args.kems().into_iter().map(Into::into).collect();
         Ok(Self {
-            api: Arc::new(OhttpServerApi::new(ra_context, ohttp_args.key, runtime).await?),
+            api: Arc::new(OhttpServerApi::new(ra_context, ohttp_args.key, kems, runtime).await?),
             cors_layer: match &ohttp_args.cors {
                 Some(cors_config) => Some(Self::construct_cors_layer(cors_config)?),
                 None => None,

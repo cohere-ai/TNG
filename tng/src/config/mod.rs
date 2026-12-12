@@ -14,6 +14,26 @@ pub struct DirectForwardRule {
     pub http_path: String,
 }
 
+/// HPKE key encapsulation mechanism used for OHTTP keys.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum OhttpKem {
+    #[serde(rename = "x25519")]
+    X25519,
+    /// Hybrid ML-KEM-768 + X25519 (X-Wing). Resists record-now, decrypt-later attacks by a
+    /// future quantum computer while staying at least as strong as X25519 alone.
+    #[serde(rename = "xwing")]
+    XWing,
+}
+
+impl From<OhttpKem> for ohttp::hpke::Kem {
+    fn from(kem: OhttpKem) -> Self {
+        match kem {
+            OhttpKem::X25519 => ohttp::hpke::Kem::X25519Sha256,
+            OhttpKem::XWing => ohttp::hpke::Kem::XWing,
+        }
+    }
+}
+
 pub mod control_interface;
 pub mod egress;
 pub mod ingress;
@@ -144,6 +164,7 @@ pub mod tests {
                         allow_non_tng_traffic_regexes: None,
                         cors: None,
                         key: Default::default(),
+                        kems: vec![OhttpKem::XWing, OhttpKem::X25519],
                     }),
                     ra_args: RaArgsUnchecked {
                         no_ra: false,

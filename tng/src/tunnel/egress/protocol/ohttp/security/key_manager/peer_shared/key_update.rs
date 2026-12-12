@@ -56,6 +56,16 @@ impl pb::KeyInfo {
     fn system_time_to_timestamp(t: SystemTime) -> Timestamp {
         t.into()
     }
+
+    /// The KEM ID if this node cannot use it, as when a peer on a newer version enables a KEM
+    /// before this node supports it.
+    pub fn unsupported_kem(&self) -> Option<i32> {
+        let kem = self.key_config.as_ref()?.kem;
+        let supported = u16::try_from(kem)
+            .ok()
+            .is_some_and(|kem| ohttp::hpke::Kem::try_from(kem).is_ok());
+        (!supported).then_some(kem)
+    }
 }
 
 impl TryFrom<pb::KeyInfo> for key_manager::KeyInfo {

@@ -16,6 +16,7 @@ use crate::tunnel::attestation_metrics::AttemptTracker;
 use crate::tunnel::egress::protocol::ohttp::security::api::{KeyConfigSnapshot, OhttpServerApi};
 use crate::tunnel::egress::protocol::ohttp::security::context::TngStreamContext;
 use crate::tunnel::egress::protocol::ohttp::security::key_manager::KeyManager;
+use crate::tunnel::ohttp::key_config::kem_preference;
 use crate::tunnel::ohttp::protocol::userdata::ServerUserData;
 use crate::tunnel::ohttp::protocol::{HpkeKeyConfig, KeyConfigRequest, KeyConfigResponse};
 use crate::tunnel::ra_context::RaContext;
@@ -108,9 +109,15 @@ impl OhttpServerApi {
             .min()
             .ok_or_else(|| TngError::NoActiveKey)?;
 
+        // Clients up to v1.8 take the first entry they can decode, so the preferred KEM goes first.
         let key_config_list = all_keys
             .into_iter()
-            .sorted_by_key(|key_info| key_info.key_config.key_id())
+            .sorted_by_key(|key_info| {
+                (
+                    kem_preference(key_info.key_config.kem()),
+                    key_info.key_config.key_id(),
+                )
+            })
             .map(|key_info| key_info.key_config)
             .collect_vec();
 

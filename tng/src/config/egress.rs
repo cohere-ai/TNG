@@ -1,6 +1,7 @@
+use itertools::Itertools as _;
 use serde::{Deserialize, Serialize};
 
-use super::{ra::RaArgsUnchecked, DirectForwardRule, DirectForwardRules, Endpoint};
+use super::{ra::RaArgsUnchecked, DirectForwardRule, DirectForwardRules, Endpoint, OhttpKem};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AddEgressArgs {
@@ -120,6 +121,32 @@ pub struct OHttpArgs {
     /// ```
     #[serde(default = "Default::default")]
     pub key: KeyArgs,
+
+    /// KEMs to generate OHTTP keys for, one key per KEM per rotation. Clients pick the most
+    /// preferred KEM they support (`xwing` before `x25519`), so listing both serves new clients
+    /// post-quantum keys while older clients, which skip unknown KEMs, keep using X25519.
+    ///
+    /// Every peer sharing keys must understand each listed KEM before it is enabled, or peers
+    /// will drop those keys and fail requests that use them.
+    ///
+    /// Only applies to `self_generated` and `peer_shared` keys. Defaults to `["x25519"]`.
+    ///
+    /// Example:
+    /// ```json
+    /// "kems": ["xwing", "x25519"]
+    /// ```
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub kems: Vec<OhttpKem>,
+}
+
+impl OHttpArgs {
+    pub fn kems(&self) -> Vec<OhttpKem> {
+        if self.kems.is_empty() {
+            vec![OhttpKem::X25519]
+        } else {
+            self.kems.iter().copied().unique().collect()
+        }
+    }
 }
 
 /// Defines the strategy for obtaining the HPKE private key used in OHTTP decryption.
@@ -130,8 +157,8 @@ pub struct OHttpArgs {
 #[serde(tag = "source")]
 #[allow(clippy::large_enum_variant)]
 pub enum KeyArgs {
-    /// The TNG instance generates its own HPKE key pair (X25519) at startup
-    /// and automatically rotates it on a periodic basis.
+    /// The TNG instance generates its own HPKE key pair for each of `kems` at startup
+    /// and automatically rotates them on a periodic basis.
     #[serde(rename = "self_generated")]
     SelfGenerated {
         /// Interval (in seconds) between automatic key rotations.
