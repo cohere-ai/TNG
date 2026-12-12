@@ -2,7 +2,10 @@ use anyhow::{Context, Result};
 use serial_test::serial;
 use tng_testsuite::{
     run_test,
-    task::{app::AppType, shell::ShellTask, tng::TngInstance, NodeType, Task as _},
+    task::{
+        app::AppType, function::FunctionTask, shell::ShellTask, tng::TngInstance, NodeType,
+        Task as _,
+    },
 };
 
 #[serial]
@@ -469,27 +472,27 @@ async fn test_ingress_mapping_key_config_endpoint_background_check() -> Result<(
             }
             "#,
         ).boxed(),
-        ShellTask {
+        // Not curl: the CI's attestation service puts the TDX event log in its tokens, which
+        // makes the token header longer than curl's 100 KB limit.
+        FunctionTask {
             name: "key_config_request".to_owned(),
             node_type: NodeType::Client,
-            script: r#"
-                set -euo pipefail
-
-                code=$(curl -sS -D /tmp/headers -o /tmp/body -w "%{http_code}" \
-                    "http://127.0.0.1:10001/.well-known/ohttp-gateway")
-                [ "$code" = "200" ] && [ -s /tmp/body ] || {
-                    echo "Key config fetch failed: $code $(cat /tmp/body)"
-                    exit 1
-                }
-                grep -qi '^x-tng-attestation-token: .' /tmp/headers || {
-                    echo "Missing attestation token in:"
-                    cat /tmp/headers
-                    exit 1
-                }
-            "#
-            .to_owned(),
-            stop_test_on_finish: true,
-            run_in_foreground: false,
+            func: Box::new(|token| {
+                Ok(tokio::spawn(async move {
+                    let _drop_guard = token.drop_guard();
+                    let response =
+                        reqwest::get("http://127.0.0.1:10001/.well-known/ohttp-gateway")
+                            .await?
+                            .error_for_status()?;
+                    anyhow::ensure!(
+                        response.headers().contains_key("x-tng-attestation-token"),
+                        "Missing attestation token in {:?}",
+                        response.headers()
+                    );
+                    anyhow::ensure!(!response.bytes().await?.is_empty(), "Empty key config");
+                    Ok(())
+                }))
+            }),
         }
         .boxed(),
     ])
