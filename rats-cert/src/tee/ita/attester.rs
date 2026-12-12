@@ -9,9 +9,7 @@ use crate::tee::{
     serialize_canon_json, wrap_runtime_data_as_structed, GenericAttester, ReportData,
 };
 
-use super::attester_common::{
-    derive_additional_evidence_runtime_data_hash, derive_runtime_data_hash, parse_gpu_evidence,
-};
+use super::attester_common::{derive_runtime_data_hash, parse_gpu_evidence};
 use super::evidence::{ItaEvidence, ItaNonce};
 
 /// ITA-specific attester wrapping the shared [`AaClient`].
@@ -23,9 +21,8 @@ use super::evidence::{ItaEvidence, ItaNonce};
 ///   - **Nonce binding**: `SHA-512(nonce.val || nonce.iat || runtime_data)` — components of
 ///     the ITA nonce and runtime_data mixed into evidence so the verifier can prove freshness.
 ///   - **GPU evidence binding**: The nonce must also be featured in the GPU evidence with
-///     hash `SHA-256(nonce.val || nonce.iat)`. We also fold the resulting GPU evidence blob
-///     into the runtime_data for primary evidence, creating a cross-device binding
-///     (though this isn't required by ITA).
+///     hash `SHA-256(nonce.val || nonce.iat)`. Sharing the nonce is what links the GPU
+///     evidence to the TDX quote; [`ItaVerifier`] checks it against the token's GPU claims.
 ///
 /// This attester also parses AA-specific response formats (e.g. the
 /// `device_evidence_list` blob from `get_additional_evidence`) into the
@@ -55,7 +52,7 @@ impl GenericAttester for ItaAttester {
     type Evidence = ItaEvidence;
 
     async fn get_evidence(&self, report_data: &ReportData) -> Result<ItaEvidence> {
-        let mut runtime_data_value = wrap_runtime_data_as_structed(report_data)?;
+        let runtime_data_value = wrap_runtime_data_as_structed(report_data)?;
 
         // Nonce is optional: present in OHTTP flows (converter fetches it and puts
         // it into challenge_token), currently absent in RA-TLS cert generation.
@@ -75,7 +72,7 @@ impl GenericAttester for ItaAttester {
         // a non-empty gpu_nonce whenever nvgpu evidence is included, matching
         // the Go client's behaviour for the GPU-only / no-verifier-nonce case.
         let ae_runtime_data_hash = match nonce {
-            Some(ref n) => derive_additional_evidence_runtime_data_hash(n)?,
+            Some(ref n) => n.gpu_nonce()?,
             None => {
                 let mut random_bytes = [0u8; 32];
                 rand::thread_rng().fill_bytes(&mut random_bytes);
@@ -93,17 +90,6 @@ impl GenericAttester for ItaAttester {
             Some(blob) => parse_gpu_evidence(blob, ae_runtime_data_hash)?,
             None => None,
         };
-
-        // If additional evidence is present, embed it into the runtime_data
-        // for primary evidence for cryptographic binding of devices.
-        if let Some(ref ev) = aa_additional_evidence {
-            if let Some(obj) = runtime_data_value.as_object_mut() {
-                obj.insert(
-                    "additional_evidence".to_string(),
-                    serde_json::Value::String(BASE64.encode(ev)),
-                );
-            }
-        }
 
         let runtime_data_bytes = serialize_canon_json(&runtime_data_value)?;
 
