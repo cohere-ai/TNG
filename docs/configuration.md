@@ -1125,16 +1125,18 @@ In this example, requests to `/v1/info` (exact match) and any path containing `/
 
 An OHTTP ingress answers `GET /.well-known/ohttp-gateway` ([RFC 9540](https://www.rfc-editor.org/rfc/rfc9540)) itself, for clients that encrypt and send requests on their own and only need the egress's verified public keys. No configuration is needed.
 
-The ingress fetches the key config from the egress, verifies its attestation as it does for proxied requests, and returns it. Nothing is cached, so every call attests the egress afresh. The key config is fetched from the upstream URL that a request to `/` would use, with the request's `forward_headers`, so the upstream is chosen by headers, not by path. The endpoint takes precedence over `direct_forward` rules. Requests with other methods on this path are tunnelled as usual.
+The ingress fetches the key config from the egress, verifies its attestation as it does for proxied requests, and returns it. Nothing is cached, so every call attests the egress afresh, which costs the egress new evidence and the ingress a full verification. Callers should cache the keys for `max-age`, and an ingress reachable by untrusted callers should rate-limit this path in front of it.
+
+The key config is fetched from the upstream URL that a request to `/` would use, so the upstream is chosen by headers, not by path. The request's `forward_headers` are sent with it, except `tunnel_only` ones. Headers that `body_field_headers` would promote from a request body must be sent as request headers, since a `GET` has no body. The endpoint takes precedence over `direct_forward` rules. Requests with other methods on this path are tunnelled as usual.
 
 A successful response has status `200` and the key config list as its body, in the `application/ohttp-keys` encoding of [RFC 9458](https://www.rfc-editor.org/rfc/rfc9458). Its headers are:
 
 - **`x-tng-attestation-token`**: the verified attestation token, as on proxied responses. It's absent when the ingress has no `verify` configured, so callers that need attestation must require it.
 - **`Cache-Control: private, max-age=<seconds>`**: how long the keys can be used, until the earlier of the key's expiry and the token's. Use this as the cache lifetime.
-- **`Vary`**: the `forward_headers` names, since the keys depend on them.
+- **`Vary`**: the names of the headers sent with the key config fetch, since the keys depend on them.
 - **`x-tng-key-expires-in`**: seconds until the key itself expires. This can be later than `max-age`, when the token expires first.
 
-Errors use the same status codes and error body as proxied requests. A failed verification is always an error, never keys.
+Errors use the same status codes and error body as proxied requests, with `Cache-Control: no-store`. A failed verification is always an error, never keys.
 
 #### L7 Gateway Compatibility
 

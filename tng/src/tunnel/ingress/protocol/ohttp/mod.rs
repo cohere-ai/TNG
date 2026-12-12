@@ -128,6 +128,12 @@ mod unix_specific_module {
                                             security_layer.forward_header_names(),
                                         )
                                     })
+                                    // An error can depend on the routing headers and has no
+                                    // `Vary`, so no cache may keep it.
+                                    .or_else(|error| {
+                                        let no_store = [(header::CACHE_CONTROL, "no-store")];
+                                        Ok(((no_store, error).into_response(), None))
+                                    })
                             } else {
                                 security_layer
                                     .forward_http_request(

@@ -408,6 +408,7 @@ async fn test_ingress_mapping_key_config_endpoint() -> Result<()> {
                     echo "Key config fetch without routing header was not rejected by the load balancer: $code $(cat /tmp/body)"
                     exit 1
                 }
+                has_header 'cache-control: no-store'
             "#
             .to_owned(),
             stop_test_on_finish: true,
