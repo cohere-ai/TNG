@@ -13,8 +13,8 @@ fn _rust(m: &Bound<'_, PyModule>) -> PyResult<()> {
         )
         .try_init();
 
-    // Install the default rustls crypto provider (ring).
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    // Install the default rustls crypto provider (aws-lc-rs, for post-quantum key exchange).
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
 
     m.add_class::<client::TngClient>()?;
     m.add_class::<client::RequestSender>()?;

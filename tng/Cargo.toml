@@ -110,8 +110,12 @@ async-tungstenite = {version = "0.25.1", optional = true, features = ["tokio-run
 axum = {workspace = true, default-features = true, features = ["tokio", "http1", "http2", "ws"]}
 notify = {workspace = true}
 rats-cert = {path = "../rats-cert", default-features = false, features = ["crypto-rustcrypto", "attester-coco", "verifier-coco", "attester-ita", "verifier-ita", "provenance", "verifier-ita-rp-policy"]}
+# Native TLS uses aws-lc-rs for the hybrid post-quantum X25519MLKEM768 key exchange, which ring
+# lacks. aws-lc is C and does not build for the browser, so wasm stays on ring.
+rustls = {workspace = true, default-features = false, features = ["aws-lc-rs", "prefer-post-quantum"]}
 socket2 = {workspace = true}
 tokio = {workspace = true, default-features = true, features = ["rt-multi-thread", "time", "process"]}
+tokio-rustls = {workspace = true, default-features = false, features = ["aws-lc-rs"]}
 tower-http = {workspace = true, features = ["trace", "set-header", "cors", "compression-br", "compression-gzip", "compression-zstd"]}
 ws_stream_tungstenite = {workspace = true}
 
