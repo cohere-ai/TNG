@@ -135,10 +135,6 @@ impl RandomKeyManagerInner {
                     ohttp::hpke::Kdf::HkdfSha256,
                     ohttp::hpke::Aead::Aes256Gcm,
                 ),
-                ohttp::SymmetricSuite::new(
-                    ohttp::hpke::Kdf::HkdfSha256,
-                    ohttp::hpke::Aead::Aes128Gcm,
-                ),
             ],
         )
         .map_err(TngError::from)?;
@@ -356,6 +352,30 @@ mod tests {
             let k1 = &manager.get_client_visible_keys().await.unwrap()[0];
             assert!(k1.active_at <= SystemTime::now(), "key is already active");
             assert_eq!(k1.active_at, k1.created_at, "cold-start key has no delay");
+
+            Ok(())
+        })
+        .await
+        .unwrap();
+    }
+
+    #[tokio::test]
+    async fn generated_keys_offer_only_256_bit_aeads() {
+        run_test_with_tokio_runtime(|rt| async move {
+            let manager = SelfGeneratedKeyManager::new_with_auto_refresh(rt, 300, 0)
+                .await
+                .unwrap();
+            tokio::time::sleep(Duration::from_millis(100)).await;
+
+            let keys = manager.get_client_visible_keys().await.unwrap();
+            let aeads: Vec<_> = keys[0]
+                .key_config
+                .symmetric()
+                .iter()
+                .map(|s| s.aead())
+                .collect();
+            assert_eq!(aeads.first(), Some(&ohttp::hpke::Aead::ChaCha20Poly1305));
+            assert!(!aeads.contains(&ohttp::hpke::Aead::Aes128Gcm));
 
             Ok(())
         })
