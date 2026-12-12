@@ -45,6 +45,7 @@ pub struct AttestationMetrics {
     total: Counter<u64>,
     failed: Counter<u64>,
     startup_failed: Gauge<u64>,
+    key_exchange_total: Counter<u64>,
     attributes: Arc<IndexMap<String, String>>,
 }
 
@@ -68,6 +69,12 @@ impl AttestationMetrics {
                 .u64_gauge("tng_startup_attestation_failed")
                 .with_description("Startup attestation self-check failed (1) or passed (0)")
                 .build(),
+            key_exchange_total: meter
+                .u64_counter("tng_key_exchange_total")
+                .with_description(
+                    "Completed key exchanges by protocol and algorithm (OHTTP KEM or TLS group)",
+                )
+                .build(),
             attributes,
         }
     }
@@ -80,6 +87,26 @@ impl AttestationMetrics {
             .map(|(key, value)| KeyValue::new(key.clone(), value.clone()))
             .collect::<Vec<_>>();
         self.startup_failed.record(u64::from(!success), &attributes);
+    }
+
+    pub fn record_key_exchange(&self, protocol: AttestationProtocol, algorithm: &str) {
+        let mut attributes = self
+            .attributes
+            .iter()
+            .map(|(key, value)| KeyValue::new(key.clone(), value.clone()))
+            .collect::<Vec<_>>();
+        attributes.push(KeyValue::new("protocol", protocol.as_str()));
+        attributes.push(KeyValue::new("algorithm", algorithm.to_owned()));
+        self.key_exchange_total.add(1, &attributes);
+    }
+
+    /// Records the TLS key exchange group of a completed rats-tls handshake.
+    pub fn record_tls_key_exchange(&self, connection: &rustls::CommonState) {
+        let group = connection
+            .negotiated_key_exchange_group()
+            .map(|group| format!("{:?}", group.name()))
+            .unwrap_or_else(|| "none".to_owned());
+        self.record_key_exchange(AttestationProtocol::RatsTls, &group);
     }
 
     pub fn record(
@@ -315,5 +342,30 @@ mod tests {
             assert!(!attributes.contains_key("operation"));
             assert!(!attributes.contains_key("protocol"));
         }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn exports_key_exchange_by_protocol_and_algorithm() {
+        let (sender, receiver) = std::sync::mpsc::channel();
+        let exporter: Arc<dyn SimpleMetricExporter + Send + Sync> =
+            Arc::new(move |metrics: &[SimpleMetric]| {
+                for metric in metrics {
+                    if metric.name == "tng_key_exchange_total" {
+                        let _ = sender.send((metric.value.as_u64(), metric.attributes.clone()));
+                    }
+                }
+                Ok(())
+            });
+        let provider = MetricExporterInstance::Simple(3600, exporter).into_sdk_meter_provider();
+        let metrics = AttestationMetrics::new(&provider.meter("tng"), Arc::new(IndexMap::new()));
+        metrics.record_key_exchange(AttestationProtocol::Ohttp, "xwing");
+        metrics.record_key_exchange(AttestationProtocol::Ohttp, "xwing");
+        drop(metrics);
+        drop(provider);
+
+        let (value, attributes) = receiver.try_recv().expect("key exchange was not exported");
+        assert_eq!(value, Some(2));
+        assert_eq!(attributes.get("protocol"), Some(&"ohttp".to_owned()));
+        assert_eq!(attributes.get("algorithm"), Some(&"xwing".to_owned()));
     }
 }

@@ -3,7 +3,7 @@ use cidr::Ipv4Cidr;
 use serde::{Deserialize, Serialize};
 use serde_with::{formats::PreferMany, serde_as, OneOrMany};
 
-use super::{ra::RaArgsUnchecked, DirectForwardRules, Endpoint};
+use super::{ra::RaArgsUnchecked, DirectForwardRules, Endpoint, OhttpKem};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AddIngressArgs {
@@ -246,6 +246,13 @@ pub struct OHttpArgs {
     #[serde(default)]
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub body_field_headers: Vec<BodyFieldHeader>,
+
+    /// KEMs this client may encrypt with. Requests fail rather than fall back to a KEM outside
+    /// this list, e.g. `["xwing"]` to refuse keys that are not post-quantum. When empty (the
+    /// default), the client uses the most preferred KEM the server offers, `xwing` before `x25519`.
+    #[serde(default)]
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub require_kems: Vec<OhttpKem>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]

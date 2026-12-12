@@ -51,6 +51,7 @@ impl OhttpServerApi {
     pub async fn new(
         ra_context: Arc<RaContext>,
         key: KeyArgs,
+        kems: Vec<ohttp::hpke::Kem>,
         runtime: TokioRuntime,
     ) -> Result<Self, TngError> {
         // Create key manager based on configuration
@@ -60,10 +61,16 @@ impl OhttpServerApi {
                     runtime.clone(),
                     rotation_interval,
                     0,
+                    kems,
                 )
                 .await?,
             ),
             KeyArgs::File { path } => {
+                if kems != [ohttp::hpke::Kem::X25519Sha256] {
+                    return Err(TngError::InvalidParameter(anyhow::anyhow!(
+                        "`kems` is not supported with file keys, which are always X25519"
+                    )));
+                }
                 Arc::new(FileBasedKeyManager::new(runtime.clone(), path.into()).await?)
             }
             KeyArgs::PeerShared(peer_shared_args) => {
@@ -72,7 +79,8 @@ impl OhttpServerApi {
                     .cloned()
                     .unwrap_or_else(crate::tunnel::attestation_metrics::AttestationMetrics::noop);
                 Arc::new(
-                    PeerSharedKeyManager::new(runtime.clone(), peer_shared_args, metrics).await?,
+                    PeerSharedKeyManager::new(runtime.clone(), peer_shared_args, kems, metrics)
+                        .await?,
                 )
             }
         };
@@ -174,6 +182,7 @@ mod tests {
                 KeyArgs::SelfGenerated {
                     rotation_interval: 3600,
                 },
+                vec![ohttp::hpke::Kem::X25519Sha256],
                 runtime.clone(),
             )
             .await?;
@@ -236,7 +245,13 @@ mod tests {
             &runtime,
         )
         .await?;
-        let api = OhttpServerApi::new(Arc::new(ra_context), key_args, runtime.clone()).await?;
+        let api = OhttpServerApi::new(
+            Arc::new(ra_context),
+            key_args,
+            vec![ohttp::hpke::Kem::X25519Sha256],
+            runtime.clone(),
+        )
+        .await?;
         assert!(api.passport_cache.get().is_some(), "snapshot not built");
 
         drop(api);
@@ -266,6 +281,7 @@ mod tests {
                 KeyArgs::SelfGenerated {
                     rotation_interval: 2,
                 },
+                vec![ohttp::hpke::Kem::X25519Sha256],
                 runtime,
             )
             .await?;

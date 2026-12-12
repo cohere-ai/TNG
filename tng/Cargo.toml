@@ -18,7 +18,7 @@ auto_enums = {workspace = true}
 base64 = {workspace = true}
 # Same rev as `ohttp` below: bhttp is byte-identical across the two, and sharing a rev
 # avoids checking the repository out twice.
-bhttp = {git = "https://github.com/inclavare-containers/ohttp.git", rev = "89a6520b01b78d87bf4fa88dad07cac60b711fdb", features = ["http-compat"]}
+bhttp = {git = "https://github.com/cohere-ai/ohttp.git", rev = "2346431633db04a3373f0f1c2d24aa5336fcaa23", features = ["http-compat"]}
 bytes = {workspace = true}
 chrono = {workspace = true}
 cidr = {workspace = true}
@@ -32,7 +32,6 @@ futures = {workspace = true}
 getrandom = {workspace = true}
 h2 = {workspace = true}
 hex = {workspace = true}
-hpke = {workspace = true}
 http = {workspace = true}
 http-body = {workspace = true}
 http-body-util = {workspace = true}
@@ -42,7 +41,7 @@ hyper-util = {workspace = true}
 indexmap = {workspace = true}
 itertools = {workspace = true}
 nix = {workspace = true, features = ["process", "signal", "socket", "net"]}
-ohttp = {git = "https://github.com/inclavare-containers/ohttp.git", rev = "89a6520b01b78d87bf4fa88dad07cac60b711fdb"}
+ohttp = {git = "https://github.com/cohere-ai/ohttp.git", rev = "2346431633db04a3373f0f1c2d24aa5336fcaa23"}
 opentelemetry = {workspace = true, optional = true}
 opentelemetry-otlp = {workspace = true, features = [
   "logs",

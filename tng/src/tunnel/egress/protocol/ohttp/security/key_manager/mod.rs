@@ -4,7 +4,7 @@
 //! It defines traits and implementations for different key management strategies:
 
 use crate::tunnel::egress::protocol::ohttp::security::key_manager::callback_manager::KeyChangeCallback;
-use crate::tunnel::ohttp::key_config::PublicKeyData;
+use crate::tunnel::ohttp::key_config::{kem_name, PublicKeyData};
 use crate::{error::TngError, tunnel::ohttp::key_config::KeyConfigExtend};
 use std::time::SystemTime;
 
@@ -53,6 +53,8 @@ pub struct KeyInfo {
 impl std::fmt::Debug for KeyInfo {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         let mut st = f.debug_struct("KeyInfo");
+        st.field("key_id", &self.key_config.key_id())
+            .field("kem", &kem_name(self.key_config.kem()));
         match self.key_config.public_key_data() {
             Ok(public_key_data) => {
                 st.field("public_key", &public_key_data);

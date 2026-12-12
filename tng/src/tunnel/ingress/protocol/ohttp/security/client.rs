@@ -1,4 +1,4 @@
-use anyhow::{anyhow, Context, Result};
+use anyhow::{anyhow, Result};
 use base64::{prelude::BASE64_STANDARD, Engine};
 use bhttp::http_compat::{
     decode::{BhttpDecoder, HttpMessage},
@@ -7,7 +7,7 @@ use bhttp::http_compat::{
 use bytes::{BufMut, BytesMut};
 use futures::{AsyncWriteExt as _, StreamExt, TryStreamExt as _};
 use http::StatusCode;
-use ohttp::KeyConfig;
+use ohttp::{hpke::Kem, KeyConfig};
 use prost::Message;
 #[cfg(unix)]
 use tokio::io::AsyncReadExt;
@@ -46,7 +46,7 @@ use crate::{
     error::TngError,
     tunnel::{
         ohttp::{
-            key_config::KeyConfigExtend,
+            key_config::{kem_name, kem_preference, KeyConfigExtend},
             protocol::header::{
                 OhttpApi, OHTTP_CHUNKED_REQUEST_CONTENT_TYPE, OHTTP_CHUNKED_RESPONSE_CONTENT_TYPE,
             },
@@ -75,6 +75,8 @@ pub struct OHttpClientInner {
     /// How many seconds before the reported expiry to treat the cached key as
     /// expired, triggering an early background refresh.
     refresh_before_expiry: Duration,
+    /// KEMs the client may encrypt with; empty allows any supported KEM.
+    require_kems: Vec<Kem>,
 }
 
 struct KeyStoreValue {
@@ -92,6 +94,7 @@ impl OHttpClient {
         base_url: Url,
         forward_headers: reqwest::header::HeaderMap,
         key_refresh_before_expiry_seconds: Option<u64>,
+        require_kems: Vec<Kem>,
         runtime: TokioRuntime,
     ) -> Result<Self> {
         let refresh_before_expiry = Duration::from_secs(
@@ -109,6 +112,7 @@ impl OHttpClient {
             base_url,
             runtime: runtime.clone(),
             refresh_before_expiry,
+            require_kems,
         });
 
         let key_store_value = MaybeCached::new_with_idle_timeout(
@@ -292,14 +296,11 @@ impl OHttpClientInner {
         let bhttp_encoder = BhttpEncoder::from_request(request);
 
         // Encrypt to get the ohttp message
-        let mut key_config = server_key_config_list
-            .first()
-            .context("No key config found")
-            .map_err(TngError::ClientSelectHpkeConfigurationFailed)?
-            .clone();
+        let mut key_config = select_key_config(server_key_config_list, &self.require_kems)?.clone();
 
         tracing::debug!(
-            public_key = ?key_config.public_key_data(),
+            kem = kem_name(key_config.kem()),
+            key_id = key_config.key_id(),
             "Encrypting request with HPKE key"
         );
 
@@ -493,6 +494,31 @@ impl OHttpClientInner {
     }
 }
 
+/// The most preferred key config, restricted to `require_kems` unless it is empty. Ties keep
+/// the server's order.
+fn select_key_config<'a>(
+    key_configs: &'a [KeyConfig],
+    require_kems: &[Kem],
+) -> Result<&'a KeyConfig, TngError> {
+    key_configs
+        .iter()
+        .filter(|config| require_kems.is_empty() || require_kems.contains(&config.kem()))
+        .min_by_key(|config| kem_preference(config.kem()))
+        .ok_or_else(|| {
+            let offered = key_configs
+                .iter()
+                .map(|config| kem_name(config.kem()))
+                .collect::<Vec<_>>();
+            let required = require_kems
+                .iter()
+                .map(|kem| kem_name(*kem))
+                .collect::<Vec<_>>();
+            TngError::ClientSelectHpkeConfigurationFailed(anyhow!(
+                "no usable key config: server offered KEMs {offered:?}, require_kems is {required:?}"
+            ))
+        })
+}
+
 /// Shift the expiry earlier by `refresh_before_expiry` so a background refresh
 /// fires before the egress actually evicts the key. If the buffer exceeds the
 /// key's remaining TTL (adjusted time would land in the past), the original
@@ -519,6 +545,49 @@ fn adjust_expire_for_early_refresh(expire: Expire, refresh_before_expiry: Durati
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn key_config(key_id: u8, kem: Kem) -> KeyConfig {
+        KeyConfig::new(
+            key_id,
+            kem,
+            vec![ohttp::SymmetricSuite::new(
+                ohttp::hpke::Kdf::HkdfSha256,
+                ohttp::hpke::Aead::ChaCha20Poly1305,
+            )],
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn select_prefers_xwing_regardless_of_order() {
+        let configs = [key_config(0, Kem::X25519Sha256), key_config(1, Kem::XWing)];
+        let selected = select_key_config(&configs, &[]).unwrap();
+        assert_eq!(selected.kem(), Kem::XWing);
+    }
+
+    #[test]
+    fn select_falls_back_to_x25519() {
+        let configs = [
+            key_config(0, Kem::X25519Sha256),
+            key_config(1, Kem::X25519Sha256),
+        ];
+        let selected = select_key_config(&configs, &[]).unwrap();
+        assert_eq!(selected.key_id(), 0, "ties keep the server's order");
+    }
+
+    #[test]
+    fn select_honors_require_kems() {
+        let configs = [key_config(0, Kem::XWing), key_config(1, Kem::X25519Sha256)];
+        let selected = select_key_config(&configs, &[Kem::X25519Sha256]).unwrap();
+        assert_eq!(selected.kem(), Kem::X25519Sha256);
+
+        let classical_only = [key_config(0, Kem::X25519Sha256)];
+        assert!(matches!(
+            select_key_config(&classical_only, &[Kem::XWing]),
+            Err(TngError::ClientSelectHpkeConfigurationFailed(_))
+        ));
+        assert!(select_key_config(&[], &[]).is_err());
+    }
 
     #[test]
     fn test_adjust_expire_no_expire_unchanged() {

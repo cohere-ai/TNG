@@ -61,6 +61,10 @@ async fn recv_keyset(conn: &mut impl serf::net::Connection) -> io::Result<Vec<Ke
         .keys
         .into_iter()
         .filter_map(|pb_ki| {
+            if let Some(kem) = pb_ki.unsupported_kem() {
+                tracing::debug!(kem, "skipping peer key with an unsupported KEM");
+                return None;
+            }
             KeyInfo::try_from(pb_ki)
                 .map_err(|e| tracing::warn!(?e, "failed to decode key from peer during exchange"))
                 .ok()
@@ -338,6 +342,44 @@ mod tests {
             })
             .collect();
         assert_eq!(expect, got);
+    }
+
+    #[tokio::test]
+    async fn test_xwing_keys_round_trip_and_unknown_kems_are_skipped() {
+        let (mut sender, mut receiver) = MockConn::pair();
+
+        let mut xwing = make_test_key_info(1);
+        xwing.key_config = ohttp::KeyConfig::new(
+            1,
+            ohttp::hpke::Kem::XWing,
+            vec![ohttp::SymmetricSuite::new(
+                ohttp::hpke::Kdf::HkdfSha256,
+                ohttp::hpke::Aead::ChaCha20Poly1305,
+            )],
+        )
+        .unwrap();
+        let xwing_pkd = xwing.key_config.public_key_data().unwrap();
+
+        let mut unknown = key_update::pb::KeyInfo::try_from(make_test_key_info(2)).unwrap();
+        unknown.key_config.as_mut().unwrap().kem = 0x7fff;
+        let exchange = key_update::pb::KeySetExchange {
+            keys: vec![key_update::pb::KeyInfo::try_from(xwing).unwrap(), unknown],
+        };
+        let buf = exchange.encode_to_vec();
+
+        let send = async {
+            serf::net::Connection::write_all(&mut sender, &(buf.len() as u32).to_be_bytes())
+                .await?;
+            serf::net::Connection::write_all(&mut sender, &buf).await
+        };
+        let (send_result, received) = tokio::join!(send, recv_keyset(&mut receiver));
+        send_result.unwrap();
+        let received = received.unwrap();
+
+        assert_eq!(received.len(), 1);
+        assert_eq!(received[0].key_config.kem(), ohttp::hpke::Kem::XWing);
+        assert_eq!(received[0].key_config.public_key_data().unwrap(), xwing_pkd);
+        assert!(received[0].key_config.dangerous_sk().is_some());
     }
 
     #[test]

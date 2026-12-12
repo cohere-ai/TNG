@@ -1795,3 +1795,203 @@ async fn test_peer_shared_self_check() -> Result<()> {
 
     Ok(())
 }
+
+/// The ingress refuses anything but X-Wing, so the request only succeeds over a post-quantum key.
+#[serial]
+#[tokio::test(flavor = "multi_thread", worker_threads = 10)]
+async fn test_xwing_kem_required_by_ingress() -> Result<()> {
+    run_test(vec![
+        TngInstance::TngServer(
+            r#"
+            {
+                "add_egress": [
+                    {
+                        "netfilter": {
+                            "capture_dst": {
+                                "port": 30001
+                            }
+                        },
+                        "ohttp": {
+                            "kems": ["xwing", "x25519"]
+                        },
+                        "no_ra": true
+                    }
+                ]
+            }
+            "#,
+        )
+        .boxed(),
+        TngInstance::TngClient(
+            r#"
+            {
+                "add_ingress": [
+                    {
+                        "mapping": {
+                            "in": {
+                                "port": 10001
+                            },
+                            "out": {
+                                "host": "192.168.1.1",
+                                "port": 30001
+                            }
+                        },
+                        "ohttp": {
+                            "require_kems": ["xwing"]
+                        },
+                        "no_ra": true
+                    }
+                ]
+            }
+            "#,
+        )
+        .boxed(),
+        AppType::HttpServer {
+            port: 30001,
+            expected_host_header: "example.com",
+            expected_path_and_query: "/foo/bar/www?type=1&case=1",
+        }
+        .boxed(),
+        AppType::HttpClient {
+            host: "127.0.0.1",
+            port: 10001,
+            host_header: "example.com",
+            path_and_query: "/foo/bar/www?type=1&case=1",
+        }
+        .boxed(),
+    ])
+    .await?;
+
+    Ok(())
+}
+
+/// The first rollout phase: node 2 generates only X25519 keys but must still decrypt requests
+/// under the X-Wing keys that node 1 shares with it.
+#[serial]
+#[tokio::test(flavor = "multi_thread", worker_threads = 10)]
+async fn test_xwing_keys_shared_with_x25519_only_peer() -> Result<()> {
+    let node1 = NodeType::Customized { host_num: 1 };
+    let node2 = NodeType::Customized { host_num: 2 };
+
+    let egress = |kems: &str, peers: &str| -> &'static str {
+        format!(
+            r#"
+            {{
+                "add_egress": [
+                    {{
+                        "netfilter": {{
+                            "capture_dst": {{
+                                "port": 30001
+                            }}
+                        }},
+                        "ohttp": {{
+                            "kems": {kems},
+                            "key": {{
+                                "source": "peer_shared",
+                                "peers": {peers},
+                                "rotation_interval": 300,
+                                "join_max_attempts": 0,
+                                "join_retry_interval": 1,
+                                "no_ra": true
+                            }}
+                        }},
+                        "no_ra": true
+                    }}
+                ]
+            }}
+            "#
+        )
+        .leak()
+    };
+
+    run_test(vec![
+        TngInstance::TngServer(egress(r#"["xwing", "x25519"]"#, r#"["192.168.1.2:8301"]"#))
+            .with_overwrite_node_type(node1)
+            .boxed(),
+        AppType::HttpServer {
+            port: 30001,
+            expected_host_header: "example.com",
+            expected_path_and_query: "/foo/bar/www?type=1&case=1",
+        }
+        .with_overwrite_node_type(node1)
+        .boxed(),
+        TngInstance::TngServer(egress(r#"["x25519"]"#, r#"["192.168.1.1:8301"]"#))
+            .with_overwrite_node_type(node2)
+            .boxed(),
+        AppType::HttpServer {
+            port: 30001,
+            expected_host_header: "example.com",
+            expected_path_and_query: "/foo/bar/www?type=1&case=1",
+        }
+        .with_overwrite_node_type(node2)
+        .boxed(),
+        ShellTask {
+            name: "wait_for_key_sharing".to_owned(),
+            node_type: NodeType::Client,
+            script: "sleep 5".to_owned(),
+            stop_test_on_finish: false,
+            run_in_foreground: true,
+        }
+        .boxed(),
+        AppType::LoadBalancer {
+            listen_port: 30001,
+            upstream_servers: vec![(node1.ip(), 30001), (node2.ip(), 30001)],
+            path_matcher: r"^/foo/(.*)$",
+            rewrite_to: r"/foo/$1",
+        }
+        .boxed(),
+        TngInstance::TngClient(
+            r#"
+            {
+                "add_ingress": [
+                    {
+                        "mapping": {
+                            "in": {
+                                "port": 10001
+                            },
+                            "out": {
+                                "host": "192.168.1.252",
+                                "port": 30001
+                            }
+                        },
+                        "ohttp": {
+                            "path_rewrites": [
+                                {
+                                    "match_regex": "^/foo/([^/]+)([/]?.*)$",
+                                    "substitution": "/foo/\\1"
+                                }
+                            ],
+                            "require_kems": ["xwing"]
+                        },
+                        "no_ra": true
+                    }
+                ]
+            }
+            "#,
+        )
+        .boxed(),
+        ShellTask {
+            name: "requests_across_both_nodes".to_owned(),
+            node_type: NodeType::Client,
+            script: r#"
+                set -euo pipefail
+
+                # The load balancer alternates between the nodes, so half land on node 2.
+                for i in 1 2 3 4 5 6; do
+                    body=$(curl -sS "http://127.0.0.1:10001/foo/bar/www?type=1&case=1" \
+                        -H "Host: example.com")
+                    [ "$body" = "Hello World HTTP!" ] || {
+                        echo "Request $i failed: $body"
+                        exit 1
+                    }
+                done
+            "#
+            .to_owned(),
+            stop_test_on_finish: true,
+            run_in_foreground: false,
+        }
+        .boxed(),
+    ])
+    .await?;
+
+    Ok(())
+}

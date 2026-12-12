@@ -64,6 +64,7 @@ impl PeerSharedKeyManager {
     pub async fn new(
         runtime: TokioRuntime,
         peer_shared: PeerSharedArgs,
+        kems: Vec<ohttp::hpke::Kem>,
         attestation_metrics: AttestationMetrics,
     ) -> Result<Self, TngError> {
         if peer_shared.join_max_attempts != 1 && peer_shared.join_retry_interval == 0 {
@@ -78,6 +79,7 @@ impl PeerSharedKeyManager {
                 runtime.clone(),
                 peer_shared.rotation_interval,
                 peer_shared.activation_delay,
+                kems,
             )
             .await?,
             keys_from_peers: Default::default(),

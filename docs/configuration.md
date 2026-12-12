@@ -1033,6 +1033,8 @@ The OHTTP capability can be enabled by specifying the `ohttp` field in the `add_
 
 - **`tls_ca_certs`** (array [string], optional, default is an empty array): A list of file paths to PEM-encoded CA certificates. These certificates are added to the trust store used for TLS connections from the ingress to the egress. This is useful when the egress is behind a TLS gateway using a certificate signed by a private CA.
 
+- **`require_kems`** (array [string], optional, default is an empty array): HPKE KEMs the ingress may encrypt with, from `"x25519"` and `"xwing"`. When empty, the ingress uses the most preferred KEM the egress offers (`xwing` before `x25519`). When set, requests fail instead of falling back to a KEM outside the list; for example, `["xwing"]` refuses to send traffic that is not protected against a future quantum computer.
+
 - **`direct_forward`** (array [DirectForwardRule], optional): Specifies matching rules for requests that should bypass OHTTP encryption and be forwarded directly as plain HTTP/HTTPS. This is useful when certain paths (e.g., health checks, info listings) are consumed by intermediate services before reaching the TNG egress. Each rule uses the same format as the egress-side `direct_forward` field:
 
     - **`http_path`** (string): A regular expression matched against the HTTP request path. If any rule matches, the request is forwarded directly to the `out` endpoint without OHTTP encryption. The regex uses partial matching by default; use `^` and `$` anchors for exact path matching.
@@ -1156,6 +1158,8 @@ Additionally, by configuring the `allow_non_tng_traffic_regexes` sub-item, you c
     - **`allow_credentials`** (boolean, optional, default is false): Whether to allow credentials (cookies, authorization headers, etc.) to be included in cross-origin requests.
 
 - **`key`** (KeyArgs, optional): Key configuration for the OHTTP server. Refer to the following sections for detailed configuration fields.
+
+- **`kems`** (array [string], optional, default `["x25519"]`): HPKE KEMs to generate OHTTP keys for, one key per KEM per rotation. Supported values are `"x25519"` and `"xwing"` (hybrid ML-KEM-768 + X25519, which protects recorded traffic against a future quantum computer). The key config lists `xwing` keys first; clients use the most preferred KEM they support, and clients older than v1.9 skip `xwing` keys and keep using X25519. With `peer_shared` keys, enable a KEM only after every peer runs a version that supports it, or requests that reach those peers will fail. Not supported with `file` keys.
 
 > [!NOTE]
 > For syntax information about regular expressions, please refer to the <a href="#regex">Regular Expressions</a> section.

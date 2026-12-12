@@ -71,7 +71,7 @@ Each release (see the [Releases](https://github.com/cohere-ai/TNG/releases) page
 
 Images are tagged with the release version (for example `1.6.0`) and `latest`. Builds from the `cohere` branch are also published as `cohere` and `sha-<commit>`.
 
-The egress images listen on port `18080` and forward decrypted traffic to `127.0.0.1:8080`. They collect evidence through an API Server Rest instance at `127.0.0.1:8006`. Their default configuration lives in [cohere/docker/egress/](cohere/docker/egress/). Mount your own at `/etc/tng/conf.json` to replace it, or adjust it with the `PEERS` and `TNG_METRIC_OTLP_ENDPOINT` environment variables and, on `tng-ita` only, `POLICY_IDS` (comma-separated ITA policy IDs, replacing `policy_ids` on the ITA verifiers).
+The egress images listen on port `18080` and forward decrypted traffic to `127.0.0.1:8080`. They collect evidence through an API Server Rest instance at `127.0.0.1:8006`. Their default configuration lives in [cohere/docker/egress/](cohere/docker/egress/). Mount your own at `/etc/tng/conf.json` to replace it, or adjust it with the `PEERS`, `OHTTP_KEMS` (comma-separated OHTTP KEMs, e.g. `xwing,x25519`; enable `xwing` only once every peer supports it) and `TNG_METRIC_OTLP_ENDPOINT` environment variables and, on `tng-ita` only, `POLICY_IDS` (comma-separated ITA policy IDs, replacing `policy_ids` on the ITA verifiers).
 
 ## Installation and Usage
 

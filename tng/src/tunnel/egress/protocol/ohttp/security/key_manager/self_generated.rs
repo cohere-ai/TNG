@@ -5,7 +5,7 @@ use crate::tunnel::egress::protocol::ohttp::security::key_manager::callback_mana
 use crate::tunnel::egress::protocol::ohttp::security::key_manager::{
     KeyInfo, KeyManager, KeyStatus,
 };
-use crate::tunnel::ohttp::key_config::{KeyConfigExtend, PublicKeyData};
+use crate::tunnel::ohttp::key_config::{kem_name, KeyConfigExtend, PublicKeyData};
 use crate::tunnel::utils::runtime::supervised_task::SupervisedTaskResult;
 use crate::tunnel::utils::runtime::TokioRuntime;
 
@@ -34,21 +34,28 @@ pub struct RandomKeyManagerInner {
 
     rotation_interval: u64,
     activation_delay: u64,
+    kems: Vec<ohttp::hpke::Kem>,
 }
 
 impl SelfGeneratedKeyManager {
     /// Create a new RandomKeyManager with auto-refresh task
     ///
-    /// Initializes the key manager with its first key and starts a background
+    /// Initializes the key manager with one key per KEM and starts a background
     /// task that automatically refreshes keys based on their expiration schedule
     pub async fn new_with_auto_refresh(
         runtime: TokioRuntime,
         rotation_interval: u64,
         activation_delay: u64,
+        kems: Vec<ohttp::hpke::Kem>,
     ) -> Result<Self, TngError> {
         if activation_delay >= rotation_interval {
             return Err(TngError::InvalidParameter(anyhow::anyhow!(
                 "activation_delay ({activation_delay}s) must be less than rotation_interval ({rotation_interval}s)"
+            )));
+        }
+        if kems.is_empty() {
+            return Err(TngError::InvalidParameter(anyhow::anyhow!(
+                "at least one OHTTP KEM must be configured"
             )));
         }
 
@@ -57,6 +64,7 @@ impl SelfGeneratedKeyManager {
             callback_manager: CallbackManager::new(),
             rotation_interval,
             activation_delay,
+            kems,
         });
         inner.refresh_keys().await?;
 
@@ -120,12 +128,14 @@ impl RandomKeyManagerInner {
         Duration::from_secs(1) // at least 1 second
     }
 
-    /// Generate a new key with the specified ID
-    fn generate_key_config(&self, key_id: u8) -> Result<ohttp::KeyConfig, TngError> {
-        // Create key config with X25519Sha256 KEM and multiple symmetric algorithms
+    fn generate_key_config(
+        &self,
+        key_id: u8,
+        kem: ohttp::hpke::Kem,
+    ) -> Result<ohttp::KeyConfig, TngError> {
         let config = ohttp::KeyConfig::new(
             key_id,
-            ohttp::hpke::Kem::X25519Sha256,
+            kem,
             vec![
                 ohttp::SymmetricSuite::new(
                     ohttp::hpke::Kdf::HkdfSha256,
@@ -193,13 +203,21 @@ impl RandomKeyManagerInner {
             }
         }
 
-        // Add new key if needed (no Active or Propagating key exists)
-        let need_new_key = !keys
-            .values()
-            .any(|key_info| matches!(key_info.status, KeyStatus::Active | KeyStatus::Propagating));
+        // Cold start: no existing keys at all, activate immediately.
+        // Rotation: delay activation to give peers time to receive the key via gossip.
+        let is_cold_start = keys.is_empty();
 
-        if need_new_key {
-            tracing::debug!("Generating new OHTTP key");
+        // Add a new key for each KEM that has no Active or Propagating key
+        for &kem in &self.kems {
+            let need_new_key = !keys.values().any(|key_info| {
+                key_info.key_config.kem() == kem
+                    && matches!(key_info.status, KeyStatus::Active | KeyStatus::Propagating)
+            });
+            if !need_new_key {
+                continue;
+            }
+
+            tracing::debug!(kem = kem_name(kem), "Generating new OHTTP key");
             let new_key_id = (0..u8::MAX)
                 .find(|id| {
                     !keys
@@ -211,12 +229,9 @@ impl RandomKeyManagerInner {
                     0
                 });
 
-            let key_config = self.generate_key_config(new_key_id)?;
+            let key_config = self.generate_key_config(new_key_id, kem)?;
             let created_at = now;
 
-            // Cold start: no existing keys at all, activate immediately.
-            // Rotation: delay activation to give peers time to receive the key via gossip.
-            let is_cold_start = keys.is_empty();
             let active_at = if is_cold_start {
                 created_at
             } else {
@@ -322,17 +337,66 @@ impl Drop for SelfGeneratedKeyManager {
 mod tests {
     use super::*;
     use crate::tests::run_test_with_tokio_runtime;
+    use ohttp::hpke::Kem;
+
+    fn x25519() -> Vec<Kem> {
+        vec![Kem::X25519Sha256]
+    }
+
+    #[tokio::test]
+    async fn one_key_per_kem_with_distinct_ids() {
+        run_test_with_tokio_runtime(|rt| async move {
+            let manager = SelfGeneratedKeyManager::new_with_auto_refresh(
+                rt,
+                300,
+                0,
+                vec![Kem::XWing, Kem::X25519Sha256],
+            )
+            .await
+            .unwrap();
+
+            let keys = manager.get_client_visible_keys().await.unwrap();
+            let mut kems: Vec<_> = keys.iter().map(|k| k.key_config.kem() as u16).collect();
+            kems.sort();
+            assert_eq!(kems, [Kem::X25519Sha256 as u16, Kem::XWing as u16]);
+            assert_ne!(keys[0].key_config.key_id(), keys[1].key_config.key_id());
+
+            let server = ohttp::Server::new(keys[0].key_config.clone()).unwrap();
+            let mut client_config = keys[0].key_config.clone();
+            let client = ohttp::ClientRequest::from_config(&mut client_config).unwrap();
+            let (enc_request, _) = client.encapsulate(b"ping").unwrap();
+            let (request, _) = server.decapsulate(&enc_request).unwrap();
+            assert_eq!(request, b"ping");
+
+            Ok(())
+        })
+        .await
+        .unwrap();
+    }
+
+    #[tokio::test]
+    async fn rejects_empty_kems() {
+        run_test_with_tokio_runtime(|rt| async move {
+            let result = SelfGeneratedKeyManager::new_with_auto_refresh(rt, 300, 0, vec![]).await;
+            assert!(result.is_err());
+            Ok(())
+        })
+        .await
+        .unwrap();
+    }
 
     #[tokio::test]
     async fn activation_delay_rejects_invalid_config() {
         run_test_with_tokio_runtime(|rt| async move {
-            let err = SelfGeneratedKeyManager::new_with_auto_refresh(rt.clone(), 10, 10).await;
+            let err =
+                SelfGeneratedKeyManager::new_with_auto_refresh(rt.clone(), 10, 10, x25519()).await;
             assert!(err.is_err());
 
-            let err = SelfGeneratedKeyManager::new_with_auto_refresh(rt.clone(), 10, 15).await;
+            let err =
+                SelfGeneratedKeyManager::new_with_auto_refresh(rt.clone(), 10, 15, x25519()).await;
             assert!(err.is_err());
 
-            let ok = SelfGeneratedKeyManager::new_with_auto_refresh(rt, 10, 0).await;
+            let ok = SelfGeneratedKeyManager::new_with_auto_refresh(rt, 10, 0, x25519()).await;
             assert!(ok.is_ok());
 
             Ok(())
@@ -344,7 +408,7 @@ mod tests {
     #[tokio::test]
     async fn cold_start_key_is_immediately_visible() {
         run_test_with_tokio_runtime(|rt| async move {
-            let manager = SelfGeneratedKeyManager::new_with_auto_refresh(rt, 300, 30)
+            let manager = SelfGeneratedKeyManager::new_with_auto_refresh(rt, 300, 30, x25519())
                 .await
                 .unwrap();
             tokio::time::sleep(Duration::from_millis(100)).await;
@@ -362,7 +426,7 @@ mod tests {
     #[tokio::test]
     async fn generated_keys_offer_only_256_bit_aeads() {
         run_test_with_tokio_runtime(|rt| async move {
-            let manager = SelfGeneratedKeyManager::new_with_auto_refresh(rt, 300, 0)
+            let manager = SelfGeneratedKeyManager::new_with_auto_refresh(rt, 300, 0, x25519())
                 .await
                 .unwrap();
             tokio::time::sleep(Duration::from_millis(100)).await;
@@ -393,7 +457,7 @@ mod tests {
     #[tokio::test]
     async fn stale_key_serves_as_fallback_during_activation_delay() {
         run_test_with_tokio_runtime(|rt| async move {
-            let manager = SelfGeneratedKeyManager::new_with_auto_refresh(rt, 2, 1)
+            let manager = SelfGeneratedKeyManager::new_with_auto_refresh(rt, 2, 1, x25519())
                 .await
                 .unwrap();
             tokio::time::sleep(Duration::from_millis(100)).await;
@@ -426,7 +490,7 @@ mod tests {
     #[tokio::test]
     async fn get_all_keys_includes_non_active_keys_during_activation_delay() {
         run_test_with_tokio_runtime(|rt| async move {
-            let manager = SelfGeneratedKeyManager::new_with_auto_refresh(rt, 2, 1)
+            let manager = SelfGeneratedKeyManager::new_with_auto_refresh(rt, 2, 1, x25519())
                 .await
                 .unwrap();
             // wait for first key to be generated and go stale, second key to be generated but not yet active

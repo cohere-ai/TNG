@@ -17,12 +17,13 @@ use tokio_util::io::ReaderStream;
 use crate::error::TngError;
 use crate::tunnel::egress::protocol::ohttp::security::api::OhttpServerApi;
 use crate::tunnel::egress::protocol::ohttp::security::context::TngStreamContext;
-use crate::tunnel::ohttp::key_config::PublicKeyData;
+use crate::tunnel::ohttp::key_config::{kem_name, PublicKeyData};
 use crate::tunnel::ohttp::protocol::header::{
     OHTTP_CHUNKED_REQUEST_CONTENT_TYPE, OHTTP_CHUNKED_RESPONSE_CONTENT_TYPE,
 };
 use crate::tunnel::ohttp::protocol::metadata::{Metadata, METADATA_MAX_LEN};
 use crate::tunnel::ohttp::protocol::OHTTP_STREAM_BUFFER_SIZE;
+use crate::tunnel::service_metrics::AttestationProtocol;
 use crate::TokioRuntime;
 
 impl OhttpServerApi {
@@ -106,6 +107,13 @@ impl OhttpServerApi {
                 .get_fist_key_by_key_id(header_decoded.key_id())
                 .await?
         };
+
+        if let Some(metrics) = self.ra_context.attestation_metrics() {
+            metrics.record_key_exchange(
+                AttestationProtocol::Ohttp,
+                kem_name(key_info.key_config.kem()),
+            );
+        }
 
         // Decrypt the ohttp message
         let plain_text = header_decoded.into_server_request(key_info.key_config);

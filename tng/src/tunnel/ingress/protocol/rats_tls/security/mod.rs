@@ -228,6 +228,9 @@ impl tower::Service<Uri> for SecurityConnector {
                             transport_layer_stream.into_inner(),
                         )
                         .await?;
+                    if let Some(metrics) = ra_context.attestation_metrics() {
+                        metrics.record_tls_key_exchange(security_layer_stream.get_ref().1);
+                    }
 
                     let (security_layer_stream, attestation_result) = finish_rats_tls_client(
                         security_layer_stream,
