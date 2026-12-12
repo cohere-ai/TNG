@@ -191,6 +191,11 @@ mod tests {
             .get_one_time_rustls_client_config()
             .await
             .unwrap();
+        #[cfg(feature = "fips")]
+        {
+            assert!(server.config.fips());
+            assert!(client.config.fips());
+        }
 
         let (client_io, server_io) = tokio::io::duplex(8192);
         let server = TlsAcceptor::from(Arc::new(server.config)).accept(server_io);

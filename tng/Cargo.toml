@@ -185,6 +185,11 @@ coco-builtin-as-sgx = ["__coco-builtin-as", "rats-cert/coco-builtin-as-sgx"]
 coco-builtin-as-snp = ["__coco-builtin-as", "rats-cert/coco-builtin-as-snp"]
 coco-builtin-as-tdx = ["__coco-builtin-as", "rats-cert/coco-builtin-as-tdx"]
 
+# Native TLS through the AWS-LC-FIPS module, which offers only FIPS-approved suites and groups:
+# AES-GCM, X25519MLKEM768, P-256 and P-384 (no ChaCha20 or plain X25519). Building it needs CMake,
+# Go and Perl.
+fips = ["rustls/fips"]
+
 tokio-console = ["dep:console-subscriber", "tokio/tracing"]
 
 metric = ["dep:tonic", "dep:opentelemetry", "dep:opentelemetry-otlp", "dep:opentelemetry-stdout", "dep:opentelemetry_sdk", "dep:tracing-opentelemetry"]
