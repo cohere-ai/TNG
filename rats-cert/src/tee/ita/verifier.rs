@@ -10,6 +10,7 @@ use tokio::sync::RwLock;
 use crate::errors::*;
 use crate::tee::{GenericVerifier, ReportData};
 
+use super::evidence::ItaNonce;
 use super::token::ItaToken;
 
 const ITA_JWKS_PATH: &str = "/certs";
@@ -242,13 +243,7 @@ impl ItaVerifier {
             return Ok(());
         }
 
-        let tdx_claims = claims.get("tdx");
-
-        let runtime_data_in_token = tdx_claims
-            .and_then(|tdx| tdx.get("attester_runtime_data"))
-            .or_else(|| tdx_claims.and_then(|tdx| tdx.get("attester_held_data")));
-
-        let Some(runtime_data_in_token) = runtime_data_in_token else {
+        let Some(runtime_data_in_token) = Self::tdx_runtime_data(claims) else {
             return Err(Error::ItaError(
                 "ITA token missing attester_runtime_data/attester_held_data in tdx claims"
                     .to_string(),
@@ -273,6 +268,55 @@ impl ItaVerifier {
                 "ITA runtime_data subset check failed"
             );
             return Err(Error::RuntimeDataMismatch);
+        }
+
+        Ok(())
+    }
+
+    fn tdx_runtime_data(claims: &Value) -> Option<&Value> {
+        let tdx = claims.get("tdx")?;
+        tdx.get("attester_runtime_data")
+            .or_else(|| tdx.get("attester_held_data"))
+    }
+
+    /// Requires every GPU in the token to have been attested with the nonce bound into the TDX
+    /// quote, `SHA-256(nonce.val || nonce.iat)`. This is what ties the GPUs to the CPU.
+    fn check_gpu_nonce_binding(claims: &Value) -> Result<()> {
+        let Some(nvgpu) = claims.get("nvgpu") else {
+            return Ok(());
+        };
+
+        let challenge_token = Self::tdx_runtime_data(claims)
+            .and_then(|runtime_data| runtime_data.get("challenge_token"))
+            .and_then(Value::as_str)
+            .ok_or_else(|| {
+                Error::ItaError(
+                    "ITA token has GPU claims but no challenge_token in tdx runtime data"
+                        .to_string(),
+                )
+            })?;
+        let nonce: ItaNonce = serde_json::from_str(challenge_token).map_err(|e| {
+            Error::ItaError(format!("Failed to parse challenge_token as ITA nonce: {e}"))
+        })?;
+        let expected = hex::encode(nonce.gpu_nonce()?);
+
+        let gpus: Vec<&Value> = match nvgpu.get("claim_details") {
+            Some(Value::Object(gpus)) => gpus.values().collect(),
+            Some(Value::Array(gpus)) => gpus.iter().collect(),
+            _ => vec![],
+        };
+        if gpus.is_empty() {
+            return Err(Error::ItaError(
+                "ITA token has GPU claims but no nvgpu claim_details".to_string(),
+            ));
+        }
+        for gpu in gpus {
+            let eat_nonce = gpu.get("eat_nonce").and_then(Value::as_str);
+            if !eat_nonce.is_some_and(|n| n.eq_ignore_ascii_case(&expected)) {
+                return Err(Error::ItaError(format!(
+                    "GPU eat_nonce {eat_nonce:?} does not match the TDX challenge_token, expected {expected}"
+                )));
+            }
         }
 
         Ok(())
@@ -354,6 +398,7 @@ impl GenericVerifier for ItaVerifier {
 
         let claims = self.verify_jwt(token).await?;
         Self::check_runtime_data_binding(&claims, report_data)?;
+        Self::check_gpu_nonce_binding(&claims)?;
         self.check_policy_matching(&claims)?;
         #[cfg(feature = "verifier-ita-rp-policy")]
         if let Some(source) = &self.rp_policy_source {
@@ -666,5 +711,67 @@ mod tests {
                 "should reject non-object attester_runtime_data: {claims}"
             );
         }
+    }
+
+    // ---- check_gpu_nonce_binding ----
+
+    /// `val` and `iat` are base64("hello") and base64("world").
+    const CHALLENGE_TOKEN: &str = r#"{"val":"aGVsbG8=","iat":"d29ybGQ=","signature":"sig"}"#;
+    /// SHA-256("hello" || "world")
+    const GPU_NONCE: &str = "936a185caaa266bb9cbe981e9e05cb78cd732b0b3280eb944412bb6f8f8f07af";
+
+    fn gpu_claims(challenge_token: Option<&str>, claim_details: Value) -> Value {
+        let mut runtime_data = json!({});
+        if let Some(token) = challenge_token {
+            runtime_data["challenge_token"] = json!(token);
+        }
+        json!({
+            "tdx": {"attester_runtime_data": runtime_data},
+            "nvgpu": {"claim_details": claim_details},
+        })
+    }
+
+    #[test]
+    fn gpu_nonce_binding_matching_passes() {
+        let claims = gpu_claims(
+            Some(CHALLENGE_TOKEN),
+            json!({
+                "GPU-0": {"eat_nonce": GPU_NONCE},
+                "GPU-1": {"eat_nonce": GPU_NONCE.to_uppercase()},
+            }),
+        );
+        ItaVerifier::check_gpu_nonce_binding(&claims).unwrap();
+        let claims = gpu_claims(Some(CHALLENGE_TOKEN), json!([{"eat_nonce": GPU_NONCE}]));
+        ItaVerifier::check_gpu_nonce_binding(&claims).unwrap();
+    }
+
+    #[test]
+    fn gpu_nonce_binding_any_mismatch_fails() {
+        for other in [json!({"eat_nonce": "00".repeat(32)}), json!({})] {
+            let claims = gpu_claims(
+                Some(CHALLENGE_TOKEN),
+                json!({"GPU-0": {"eat_nonce": GPU_NONCE}, "GPU-1": other}),
+            );
+            assert!(ItaVerifier::check_gpu_nonce_binding(&claims).is_err());
+        }
+    }
+
+    #[test]
+    fn gpu_nonce_binding_needs_challenge_token_and_gpus() {
+        let claims = gpu_claims(None, json!({"GPU-0": {"eat_nonce": GPU_NONCE}}));
+        assert!(ItaVerifier::check_gpu_nonce_binding(&claims).is_err());
+        let claims = gpu_claims(Some("not json"), json!({"GPU-0": {"eat_nonce": GPU_NONCE}}));
+        assert!(ItaVerifier::check_gpu_nonce_binding(&claims).is_err());
+        for empty in [json!({}), json!([]), json!(null)] {
+            let claims = gpu_claims(Some(CHALLENGE_TOKEN), empty);
+            assert!(ItaVerifier::check_gpu_nonce_binding(&claims).is_err());
+        }
+    }
+
+    #[test]
+    fn gpu_nonce_binding_without_gpu_claims_skips_check() {
+        ItaVerifier::check_gpu_nonce_binding(&json!({})).unwrap();
+        ItaVerifier::check_gpu_nonce_binding(&json!({"tdx": {"attester_runtime_data": {}}}))
+            .unwrap();
     }
 }

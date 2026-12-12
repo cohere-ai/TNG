@@ -9,9 +9,7 @@ use crate::tee::{
     serialize_canon_json, wrap_runtime_data_as_structed, GenericAttester, ReportData,
 };
 
-use super::attester_common::{
-    derive_additional_evidence_runtime_data_hash, derive_runtime_data_hash, parse_gpu_evidence,
-};
+use super::attester_common::{derive_runtime_data_hash, parse_gpu_evidence};
 use super::evidence::{ItaEvidence, ItaNonce};
 
 /// ITA-specific attester that fetches evidence via the API Server Rest (ASR)
@@ -37,7 +35,7 @@ impl GenericAttester for ItaAsrAttester {
     type Evidence = ItaEvidence;
 
     async fn get_evidence(&self, report_data: &ReportData) -> Result<ItaEvidence> {
-        let mut runtime_data_value = wrap_runtime_data_as_structed(report_data)?;
+        let runtime_data_value = wrap_runtime_data_as_structed(report_data)?;
 
         // Nonce is optional: present in OHTTP flows (converter fetches it and puts
         // it into challenge_token), currently absent in RA-TLS cert generation.
@@ -57,7 +55,7 @@ impl GenericAttester for ItaAsrAttester {
         // a non-empty gpu_nonce whenever nvgpu evidence is included, matching
         // the Go client's behaviour for the GPU-only / no-verifier-nonce case.
         let ae_runtime_data_hash = match nonce {
-            Some(ref n) => derive_additional_evidence_runtime_data_hash(n)?,
+            Some(ref n) => n.gpu_nonce()?,
             None => {
                 let mut random_bytes = [0u8; 32];
                 rand::thread_rng().fill_bytes(&mut random_bytes);
@@ -75,17 +73,6 @@ impl GenericAttester for ItaAsrAttester {
             Some(blob) => parse_gpu_evidence(blob, ae_runtime_data_hash)?,
             None => None,
         };
-
-        // If additional evidence is present, embed it into the runtime_data
-        // for primary evidence for cryptographic binding of devices.
-        if let Some(ref ev) = asr_additional_evidence {
-            if let Some(obj) = runtime_data_value.as_object_mut() {
-                obj.insert(
-                    "additional_evidence".to_string(),
-                    serde_json::Value::String(BASE64.encode(ev)),
-                );
-            }
-        }
 
         let runtime_data_bytes = serialize_canon_json(&runtime_data_value)?;
 

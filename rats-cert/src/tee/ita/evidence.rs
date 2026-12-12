@@ -2,6 +2,7 @@ use base64::prelude::BASE64_STANDARD;
 use base64::Engine as _;
 use serde::{Deserialize, Serialize};
 use serde_bytes::ByteBuf;
+use sha2::{Digest, Sha256};
 
 use crate::cert::dice::cbor::OCBR_TAG_EVIDENCE_ITA_EVIDENCE;
 use crate::errors::*;
@@ -16,6 +17,22 @@ pub struct ItaNonce {
     pub val: String,
     pub iat: String,
     pub signature: String,
+}
+
+impl ItaNonce {
+    /// The nonce GPU evidence is collected with: `SHA-256(decode(val) || decode(iat))`.
+    pub(crate) fn gpu_nonce(&self) -> Result<[u8; 32]> {
+        let val_bytes = BASE64_STANDARD
+            .decode(&self.val)
+            .map_err(Error::Base64DecodeFailed)?;
+        let iat_bytes = BASE64_STANDARD
+            .decode(&self.iat)
+            .map_err(Error::Base64DecodeFailed)?;
+        let mut hasher = Sha256::new();
+        hasher.update(&val_bytes);
+        hasher.update(&iat_bytes);
+        Ok(hasher.finalize().into())
+    }
 }
 
 /// Parsed Nvidia GPU device evidence ready for the ITAConverter.
@@ -283,6 +300,30 @@ mod tests {
             runtime_data: b"{}".to_vec(),
             nvgpu_evidence: None,
         }
+    }
+
+    #[test]
+    fn gpu_nonce_known_answer() {
+        let nonce = ItaNonce {
+            val: "aGVsbG8=".into(), // base64("hello")
+            iat: "d29ybGQ=".into(), // base64("world")
+            signature: "dGVzdC1zaWc=".into(),
+        };
+        // SHA-256("hello" || "world")
+        assert_eq!(
+            hex::encode(nonce.gpu_nonce().unwrap()),
+            "936a185caaa266bb9cbe981e9e05cb78cd732b0b3280eb944412bb6f8f8f07af"
+        );
+    }
+
+    #[test]
+    fn gpu_nonce_invalid_base64() {
+        let nonce = ItaNonce {
+            val: "!!!not-base64!!!".into(),
+            iat: "d29ybGQ=".into(),
+            signature: "sig".into(),
+        };
+        assert!(nonce.gpu_nonce().is_err());
     }
 
     #[test]
