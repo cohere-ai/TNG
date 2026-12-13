@@ -528,6 +528,10 @@ pub enum ConverterArgs {
         /// Passed through to the attestation service's per-TEE verifier configuration
         #[serde(default, skip_serializing_if = "Option::is_none")]
         verifier_config: Option<serde_json::Value>,
+        /// Minutes each EAR token this service mints stays valid. Unset keeps the attestation
+        /// service's default, `DEFAULT_TOKEN_DURATION` in Trustee's `ear_token` (5 minutes)
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        token_duration_minutes: Option<std::num::NonZeroU32>,
     },
     Ita(ItaConverterArgs),
 }
@@ -1509,6 +1513,37 @@ mod tests {
             }) => assert_eq!(policy_dir, &None),
             _ => panic!("Expected a CocoBuiltin converter"),
         }
+    }
+
+    #[cfg(feature = "__coco-builtin-as")]
+    #[test]
+    fn test_coco_builtin_token_duration_minutes() {
+        let parse = |minutes: Option<u32>| {
+            let mut verify = json!({"as_provider": "coco_builtin", "policy_ids": ["myorg"]});
+            if let Some(minutes) = minutes {
+                verify["token_duration_minutes"] = json!(minutes);
+            }
+            serde_json::from_value::<RaArgsUnchecked>(json!({ "verify": verify }))
+        };
+        let minutes = |ra_args: &RaArgsUnchecked| match single_verify(ra_args) {
+            Some(VerifyArgs::BackgroundCheck {
+                converter:
+                    ConverterArgs::CocoBuiltin {
+                        token_duration_minutes,
+                        ..
+                    },
+                ..
+            }) => token_duration_minutes.map(std::num::NonZeroU32::get),
+            _ => panic!("Expected a CocoBuiltin converter"),
+        };
+
+        let unset = parse(None).unwrap();
+        assert_eq!(minutes(&unset), None);
+        assert!(!serde_json::to_string(&unset)
+            .unwrap()
+            .contains("token_duration_minutes"));
+        assert_eq!(minutes(&parse(Some(60)).unwrap()), Some(60));
+        assert!(parse(Some(0)).is_err(), "a zero duration must be rejected");
     }
 
     #[cfg(feature = "__coco-builtin-as")]
