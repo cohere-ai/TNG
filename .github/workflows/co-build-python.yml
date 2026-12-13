@@ -22,8 +22,24 @@ jobs:
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v6
+      # Same pinned release as the Linux before-script. Not `brew install protobuf`:
+      # Homebrew no longer builds bottles for Intel macOS, so there it compiles
+      # cmake, abseil and protobuf from source (~35-50 min).
       - if: runner.os == 'macOS'
-        run: brew install protobuf
+        shell: bash
+        run: |
+          if [ "$(uname -m)" = "arm64" ]; then
+            PROTOC_ARCH="osx-aarch_64"
+            PROTOC_SHA256="92ceefda6a7293ec014e6ecac82d64719357145cb6fc2865badadeb5e62c0431"
+          else
+            PROTOC_ARCH="osx-x86_64"
+            PROTOC_SHA256="97fe5d442090b4dbc23cd1384fb9b444fa1dc6e67d15bb5e1fe4de0da7638b20"
+          fi
+          curl -sSfLo "$RUNNER_TEMP/protoc.zip" "https://github.com/protocolbuffers/protobuf/releases/download/v28.3/protoc-28.3-${PROTOC_ARCH}.zip"
+          echo "${PROTOC_SHA256}  $RUNNER_TEMP/protoc.zip" | shasum -a 256 -c -
+          unzip -q "$RUNNER_TEMP/protoc.zip" -d "$RUNNER_TEMP/protoc"
+          echo "$RUNNER_TEMP/protoc/bin" >> "$GITHUB_PATH"
+          "$RUNNER_TEMP/protoc/bin/protoc" --version
       - if: runner.os == 'Windows'
         run: choco install protoc -y
       # No `rust-toolchain` input on purpose: the action walks up from the manifest
