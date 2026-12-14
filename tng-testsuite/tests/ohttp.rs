@@ -2,7 +2,10 @@ use anyhow::{Context, Result};
 use serial_test::serial;
 use tng_testsuite::{
     run_test,
-    task::{app::AppType, shell::ShellTask, tng::TngInstance, NodeType, Task as _},
+    task::{
+        app::AppType, function::FunctionTask, shell::ShellTask, tng::TngInstance, NodeType,
+        Task as _,
+    },
 };
 
 #[serial]
@@ -299,6 +302,198 @@ async fn test_ingress_mapping_tunnel_only_forward_headers() -> Result<()> {
             .to_owned(),
             stop_test_on_finish: true,
             run_in_foreground: false,
+        }
+        .boxed(),
+    ])
+    .await?;
+
+    Ok(())
+}
+
+/// `GET /.well-known/ohttp-gateway` is answered by the ingress itself with the
+/// egress's key config. The load balancer passes only requests to `/` that carry
+/// `x-routing-key: route-a`, so the key fetch must go to `/` with the routing
+/// header, and without the header the load balancer's 404 is relayed.
+#[serial]
+#[tokio::test(flavor = "multi_thread", worker_threads = 10)]
+async fn test_ingress_mapping_key_config_endpoint() -> Result<()> {
+    run_test(vec![
+        TngInstance::TngServer(
+            r#"
+            {
+                "add_egress": [
+                    {
+                        "netfilter": {
+                            "capture_dst": {
+                                "port": 30001
+                            }
+                        },
+                        "ohttp": {},
+                        "no_ra": true
+                    }
+                ]
+            }
+            "#,
+        )
+        .boxed(),
+        TngInstance::TngClient(
+            r#"
+            {
+                "add_ingress": [
+                    {
+                        "mapping": {
+                            "in": {
+                                "port": 10001
+                            },
+                            "out": {
+                                "host": "192.168.1.252",
+                                "port": 30001
+                            }
+                        },
+                        "ohttp": {
+                            "forward_headers": [
+                                "x-routing-key"
+                            ]
+                        },
+                        "no_ra": true
+                    }
+                ]
+            }
+            "#,
+        )
+        .boxed(),
+        AppType::LoadBalancerWithHeaderCheck {
+            listen_port: 30001,
+            upstream_servers: vec![("192.168.1.1".into(), 30001)],
+            path_matcher: r"^/$",
+            rewrite_to: r"/",
+            required_headers: vec![("x-routing-key", "route-a")],
+            tunnel_headers: vec![],
+        }
+        .boxed(),
+        ShellTask {
+            name: "key_config_request".to_owned(),
+            node_type: NodeType::Client,
+            script: r#"
+                set -euo pipefail
+
+                fetch() {
+                    curl -sS -D /tmp/headers -o /tmp/body -w "%{http_code}" \
+                        "http://127.0.0.1:10001/.well-known/ohttp-gateway" "$@"
+                }
+                has_header() {
+                    tr -d '\r' < /tmp/headers | grep -qiE "^$1\$" || {
+                        echo "Missing header matching '$1' in:"
+                        cat /tmp/headers
+                        exit 1
+                    }
+                }
+
+                code=$(fetch -H "x-routing-key: route-a")
+                [ "$code" = "200" ] && [ -s /tmp/body ] || {
+                    echo "Key config fetch failed: $code $(cat /tmp/body)"
+                    exit 1
+                }
+                has_header 'content-type: application/ohttp-keys'
+                has_header 'cache-control: private, max-age=[1-9][0-9]*'
+                has_header 'vary: x-routing-key'
+                has_header 'x-tng-key-expires-in: [1-9][0-9]*'
+                if grep -qi '^x-tng-attestation-token:' /tmp/headers; then
+                    echo "Unexpected attestation token without verification"
+                    exit 1
+                fi
+
+                code=$(fetch)
+                [ "$code" = "404" ] && grep -q '"upstream_body":"Not Found"' /tmp/body || {
+                    echo "Key config fetch without routing header was not rejected by the load balancer: $code $(cat /tmp/body)"
+                    exit 1
+                }
+                has_header 'cache-control: no-store'
+            "#
+            .to_owned(),
+            stop_test_on_finish: true,
+            run_in_foreground: false,
+        }
+        .boxed(),
+    ])
+    .await?;
+
+    Ok(())
+}
+
+/// With verification, the key config endpoint returns the attestation token.
+#[serial]
+#[tokio::test(flavor = "multi_thread", worker_threads = 10)]
+async fn test_ingress_mapping_key_config_endpoint_background_check() -> Result<()> {
+    run_test(vec![
+        TngInstance::TngServer(
+            r#"
+            {
+                "add_egress": [
+                    {
+                        "netfilter": {
+                            "capture_dst": {
+                                "port": 30001
+                            }
+                        },
+                        "ohttp": {},
+                        "attest": {
+                            "model": "background_check",
+                            "aa_addr": "unix:///run/confidential-containers/attestation-agent/attestation-agent.sock"
+                        }
+                    }
+                ]
+            }
+            "#,
+        ).boxed(),
+        TngInstance::TngClient(
+            r#"
+            {
+                "add_ingress": [
+                    {
+                        "mapping": {
+                            "in": {
+                                "port": 10001
+                            },
+                            "out": {
+                                "host": "192.168.1.1",
+                                "port": 30001
+                            }
+                        },
+                        "ohttp": {},
+                        "verify": {
+                            "model": "background_check",
+                            "as_addr": "http://192.168.1.254:8080/",
+                            "policy_ids": [
+                                "default"
+                            ]
+                        }
+                    }
+                ]
+            }
+            "#,
+        ).boxed(),
+        // Not curl: the CI's attestation service puts the TDX event log in its tokens, which
+        // makes the token header longer than curl's 100 KB limit.
+        FunctionTask {
+            name: "key_config_request".to_owned(),
+            node_type: NodeType::Client,
+            func: Box::new(|token| {
+                Ok(tokio::spawn(async move {
+                    let _drop_guard = token.drop_guard();
+                    let response =
+                        reqwest::get("http://127.0.0.1:10001/.well-known/ohttp-gateway")
+                            .await?
+                            .error_for_status()?;
+                    anyhow::ensure!(
+                        response.headers().contains_key("x-tng-attestation-token"),
+                        "Missing attestation token in {:?}",
+                        response.headers()
+                    );
+                    anyhow::ensure!(!response.bytes().await?.is_empty(), "Empty key config");
+                    Ok(())
+                }))
+            }),
         }
         .boxed(),
     ])

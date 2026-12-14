@@ -175,109 +175,159 @@ impl OHttpClient {
     }
 }
 
+/// An egress's key config, fetched and verified, with nothing cached.
+pub struct VerifiedKeyConfig {
+    /// The key config list in the RFC 9458 `application/ohttp-keys` encoding, as the egress
+    /// served it.
+    pub encoded_key_config_list: Vec<u8>,
+    /// When the egress stops accepting these keys, in Unix seconds.
+    pub keys_expire_at: u64,
+    /// When the attestation token expires, in Unix seconds. The keys are trusted only until the
+    /// earlier of the two, [`Self::expires_at`].
+    pub attestation_expires_at: Option<u64>,
+    /// The verified attestation token. `None` only when verification isn't configured.
+    pub attestation: Option<AttestationResult>,
+}
+
+impl VerifiedKeyConfig {
+    /// When the keys stop being usable: the earlier of the key and attestation expiries.
+    pub fn expires_at(&self) -> u64 {
+        self.attestation_expires_at
+            .map_or(self.keys_expire_at, |exp| exp.min(self.keys_expire_at))
+    }
+}
+
+/// Fetches the key config from the egress at `base_url` and verifies its attestation.
+pub(crate) async fn fetch_verified_key_config(
+    ra_context: &RaContext,
+    http_client: &reqwest::Client,
+    base_url: Url,
+    forward_headers: reqwest::header::HeaderMap,
+) -> Result<VerifiedKeyConfig> {
+    let verify_ctx_set = ra_context.verify_ctx_set();
+    #[cfg(unix)]
+    let (challenge_tracker, verify_tracker) = {
+        let metrics = verify_ctx_set.map(|set| set.attestation_metrics());
+        let protocol = AttestationProtocol::Ohttp;
+        (
+            AttemptTracker::new(metrics, AttestationOperation::Challenge, protocol),
+            AttemptTracker::new(metrics, AttestationOperation::Verify, protocol),
+        )
+    };
+    #[cfg(not(unix))]
+    let (challenge_tracker, verify_tracker) =
+        (AttemptTracker::disabled(), AttemptTracker::disabled());
+
+    let proposers = verify_ctx_set
+        .map(|set| set.proposers())
+        .unwrap_or_default();
+    let attest_request = make_request(&proposers, challenge_tracker).await?;
+    let response = get_hpke_configuration(
+        http_client,
+        base_url,
+        forward_headers,
+        KeyConfigRequest {
+            attest_request: attest_request.clone(),
+        },
+    )
+    .await?;
+    let server_key_config = response.hpke_key_config;
+    let attestation = check_response(
+        &attest_request,
+        &response.attest_response,
+        &verify_ctx_set
+            .map(|set| set.verifiers())
+            .unwrap_or_default(),
+        |proposal| {
+            ServerUserData {
+                challenge_token: proposal.challenge_token().map(str::to_owned),
+                hpke_key_config: server_key_config.clone(),
+            }
+            .to_claims()
+        },
+        verify_tracker,
+    )
+    .await?;
+
+    let encoded_key_config_list =
+        BASE64_STANDARD.decode(server_key_config.encoded_key_config_list)?;
+    KeyConfig::decode_list(&encoded_key_config_list)?;
+
+    let verified = VerifiedKeyConfig {
+        encoded_key_config_list,
+        keys_expire_at: server_key_config.expire_timestamp,
+        attestation_expires_at: attestation
+            .as_ref()
+            .map(AttestationResult::exp)
+            .transpose()?,
+        attestation,
+    };
+    // Rejects keys that are already unusable.
+    Expire::from_timestamp(verified.expires_at())?;
+    Ok(verified)
+}
+
+/// Interface 1: Get HPKE Configuration
+/// x-tng-ohttp-api: /tng/key-config
+///
+/// This method is used by TNG Clients to obtain the public key configuration needed
+/// to establish an encrypted channel and verify the server's identity.
+async fn get_hpke_configuration(
+    http_client: &reqwest::Client,
+    url: Url,
+    forward_headers: reqwest::header::HeaderMap,
+    key_config_request: KeyConfigRequest,
+) -> Result<KeyConfigResponse, TngError> {
+    tracing::info!(
+        ?url,
+        ?key_config_request,
+        "Getting HPKE configuration upstream"
+    );
+
+    let response = http_client
+        .post(url)
+        .headers(forward_headers)
+        .header(OhttpApi::HEADER_NAME, OhttpApi::KEY_CONFIG)
+        .json(&key_config_request)
+        .send()
+        .await
+        .map_err(|error| TngError::RequestKeyConfigFailed(error.into()))?
+        .check_error_response()
+        .await
+        .map_err(TngError::RequestKeyConfigFailed)?;
+
+    let response: KeyConfigResponse = response
+        .json()
+        .await
+        .map_err(|error| TngError::RequestKeyConfigFailed(error.into()))?;
+
+    tracing::debug!(?response, "Received HPKE key configuration");
+
+    Ok(response)
+}
+
 impl OHttpClientInner {
     async fn create_key_store_value(&self) -> Result<(KeyStoreValue, Expire)> {
-        let verify_ctx_set = self.ra_context.verify_ctx_set();
-        #[cfg(unix)]
-        let (challenge_tracker, verify_tracker) = {
-            let metrics = verify_ctx_set.map(|set| set.attestation_metrics());
-            let protocol = AttestationProtocol::Ohttp;
-            (
-                AttemptTracker::new(metrics, AttestationOperation::Challenge, protocol),
-                AttemptTracker::new(metrics, AttestationOperation::Verify, protocol),
-            )
-        };
-        #[cfg(not(unix))]
-        let (challenge_tracker, verify_tracker) =
-            (AttemptTracker::disabled(), AttemptTracker::disabled());
-
-        let proposers = verify_ctx_set
-            .map(|set| set.proposers())
-            .unwrap_or_default();
-        let attest_request = make_request(&proposers, challenge_tracker).await?;
-        let response = self
-            .get_hpke_configuration(KeyConfigRequest {
-                attest_request: attest_request.clone(),
-            })
-            .await?;
-        let server_key_config = response.hpke_key_config;
-        let server_attestation_result = check_response(
-            &attest_request,
-            &response.attest_response,
-            &verify_ctx_set
-                .map(|set| set.verifiers())
-                .unwrap_or_default(),
-            |proposal| {
-                ServerUserData {
-                    challenge_token: proposal.challenge_token().map(str::to_owned),
-                    hpke_key_config: server_key_config.clone(),
-                }
-                .to_claims()
-            },
-            verify_tracker,
+        let verified = fetch_verified_key_config(
+            &self.ra_context,
+            &self.http_client,
+            self.base_url.clone(),
+            self.forward_headers.clone(),
         )
         .await?;
 
-        let mut expire = Expire::from_timestamp(server_key_config.expire_timestamp)?;
-        if let Some(result) = &server_attestation_result {
-            expire = std::cmp::min(expire, Expire::from_timestamp(result.exp()?)?);
-        }
-
-        let expire = adjust_expire_for_early_refresh(expire, self.refresh_before_expiry);
-
-        let server_key_config_list = KeyConfig::decode_list(
-            BASE64_STANDARD
-                .decode(server_key_config.encoded_key_config_list)?
-                .as_ref(),
-        )?;
+        let expire = adjust_expire_for_early_refresh(
+            Expire::from_timestamp(verified.expires_at())?,
+            self.refresh_before_expiry,
+        );
 
         Ok((
             KeyStoreValue {
-                server_key_config_list,
-                server_attestation_result,
+                server_key_config_list: KeyConfig::decode_list(&verified.encoded_key_config_list)?,
+                server_attestation_result: verified.attestation,
             },
             expire,
         ))
-    }
-
-    /// Interface 1: Get HPKE Configuration
-    /// x-tng-ohttp-api: /tng/key-config
-    ///
-    /// This method is used by TNG Clients to obtain the public key configuration needed
-    /// to establish an encrypted channel and verify the server's identity.
-    async fn get_hpke_configuration(
-        &self,
-        key_config_request: KeyConfigRequest,
-    ) -> Result<KeyConfigResponse, TngError> {
-        let url = self.base_url.clone();
-
-        tracing::info!(
-            ?url,
-            ?key_config_request,
-            "Getting HPKE configuration upstream"
-        );
-
-        let response = self
-            .http_client
-            .post(url)
-            .headers(self.forward_headers.clone())
-            .header(OhttpApi::HEADER_NAME, OhttpApi::KEY_CONFIG)
-            .json(&key_config_request)
-            .send()
-            .await
-            .map_err(|error| TngError::RequestKeyConfigFailed(error.into()))?
-            .check_error_response()
-            .await
-            .map_err(TngError::RequestKeyConfigFailed)?;
-
-        let response: KeyConfigResponse = response
-            .json()
-            .await
-            .map_err(|error| TngError::RequestKeyConfigFailed(error.into()))?;
-
-        tracing::debug!(?response, "Received HPKE key configuration");
-
-        Ok(response)
     }
 
     /// Clients use the hpke_key_config obtained from Interface 1 to encrypt a standard HTTP request,

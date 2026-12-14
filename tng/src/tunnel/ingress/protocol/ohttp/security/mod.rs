@@ -12,7 +12,10 @@ use crate::{
     error::TngError,
     tunnel::{
         endpoint::TngEndpoint,
-        ingress::protocol::ohttp::security::{client::OHttpClient, path_rewrite::PathRewriteGroup},
+        ingress::protocol::ohttp::security::{
+            client::{fetch_verified_key_config, OHttpClient, VerifiedKeyConfig},
+            path_rewrite::PathRewriteGroup,
+        },
         ohttp::protocol::header::OhttpApi,
         ra_context::RaContext,
         utils::direct_forward::DirectForwardTrafficDetector,
@@ -284,9 +287,9 @@ impl OHttpSecurityLayer {
                 request
             };
 
-            let base_url = self.construct_base_url(endpoint, &request)?;
+            let base_url = self.construct_base_url(endpoint, request.uri().path())?;
             let (forward_headers, cache_key_forwarded_headers) =
-                Self::extract_forward_headers(&request, &self.forward_header_names);
+                Self::extract_forward_headers(request.headers(), &self.forward_header_names);
             let tunnel_only_headers =
                 Self::extract_tunnel_only_headers(&request, &self.tunnel_only_header_names);
 
@@ -312,14 +315,41 @@ impl OHttpSecurityLayer {
         promote_body_fields(&self.body_field_headers, request).await
     }
 
+    /// Fetches and verifies the endpoint's key config afresh, bypassing the client cache. The key
+    /// config belongs to the endpoint, not to a request path, so it's fetched from the URL a
+    /// request to `/` would use. `headers` supplies the `forward_headers` that route it.
+    pub async fn fetch_key_config(
+        &self,
+        endpoint: &TngEndpoint,
+        headers: &http::HeaderMap,
+    ) -> Result<VerifiedKeyConfig, TngError> {
+        let base_url = self.construct_base_url(endpoint, "/")?;
+        let (forward_headers, _) =
+            Self::extract_forward_headers(headers, &self.forward_header_names);
+        fetch_verified_key_config(
+            &self.ra_context,
+            &self.http_client,
+            base_url,
+            forward_headers,
+        )
+        .await
+        .map_err(|error| {
+            tracing::warn!(?error, "Failed to fetch key config");
+            TngError::RequestKeyConfigFailed(error)
+        })
+    }
+
+    /// The request headers a key config depends on.
+    pub fn forward_header_names(&self) -> &[HeaderName] {
+        &self.forward_header_names
+    }
+
     fn construct_base_url(
         &self,
         endpoint: &TngEndpoint,
-        request: &axum::extract::Request,
+        original_path: &str,
     ) -> Result<Url, TngError> {
-        let old_uri = request.uri();
         let base_url = {
-            let original_path = old_uri.path();
             let mut rewrited_path = self
                 .path_rewrite_group
                 .rewrite(original_path)
@@ -460,14 +490,14 @@ impl OHttpSecurityLayer {
     }
 
     fn extract_forward_headers(
-        request: &axum::extract::Request,
+        headers: &http::HeaderMap,
         header_names: &[HeaderName],
     ) -> (reqwest::header::HeaderMap, Vec<(String, String)>) {
         let mut forward_headers = reqwest::header::HeaderMap::new();
         let mut cache_key_forwarded_headers = Vec::new();
 
         for header_name in header_names {
-            if let Some(header_value) = request.headers().get(header_name) {
+            if let Some(header_value) = headers.get(header_name) {
                 forward_headers.insert(header_name.clone(), header_value.clone());
                 cache_key_forwarded_headers.push((
                     header_name.as_str().to_owned(),
@@ -699,7 +729,7 @@ mod tests {
         ];
 
         let (forward_headers, cache_key_forwarded_headers) =
-            OHttpSecurityLayer::extract_forward_headers(&request, &header_names);
+            OHttpSecurityLayer::extract_forward_headers(request.headers(), &header_names);
 
         assert_eq!(forward_headers.len(), 1);
         assert_eq!(
