@@ -336,15 +336,19 @@ impl ItaVerifier {
         else {
             return Ok(());
         };
-        let listed = listed
-            .as_array()
-            .and_then(|ueids| sorted(ueids.iter().map(Value::as_str)));
-        let attested = sorted(
-            Self::gpus(claims)
-                .into_iter()
-                .map(|gpu| gpu.get("ueid").and_then(Value::as_str)),
-        );
-        if listed.is_none() || listed != attested {
+        let mut listed: Vec<&str> = Deserialize::deserialize(listed).map_err(|e| {
+            Error::ItaError(format!(
+                "Invalid {GPU_UEIDS_CLAIM} in tdx runtime data: {e}"
+            ))
+        })?;
+        let mut attested: Vec<&str> = Self::gpus(claims)
+            .into_iter()
+            .map(|gpu| gpu.get("ueid").and_then(Value::as_str))
+            .collect::<Option<_>>()
+            .ok_or_else(|| Error::ItaError("A GPU in the ITA token has no ueid".to_string()))?;
+        listed.sort_unstable();
+        attested.sort_unstable();
+        if listed != attested {
             return Err(Error::ItaError(format!(
                 "GPUs in the ITA token {attested:?} are not the ones listed in tdx runtime data {listed:?}"
             )));
@@ -449,13 +453,6 @@ impl GenericVerifier for ItaVerifier {
 
         Ok(())
     }
-}
-
-/// The UEIDs in sorted order, or `None` if any is missing.
-fn sorted<'a>(ueids: impl Iterator<Item = Option<&'a str>>) -> Option<Vec<&'a str>> {
-    let mut ueids = ueids.collect::<Option<Vec<_>>>()?;
-    ueids.sort_unstable();
-    Some(ueids)
 }
 
 // ---------------------------------------------------------------------------

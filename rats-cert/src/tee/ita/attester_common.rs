@@ -3,7 +3,11 @@ use std::collections::HashMap;
 use base64::engine::general_purpose::STANDARD as BASE64;
 use base64::Engine as _;
 use kbs_types::Tee;
+use num_bigint::BigUint;
+use rustls_pki_types::pem::PemObject;
+use rustls_pki_types::CertificateDer;
 use sha2::{Digest, Sha512};
+use x509_cert::der::Decode;
 use x509_cert::Certificate;
 
 use crate::errors::*;
@@ -100,38 +104,19 @@ pub(crate) fn gpu_ueids(gpu: Option<&ItaNvgpuEvidence>) -> Result<Vec<String>> {
     gpu.map_or(&[][..], |gpu| &gpu.devices)
         .iter()
         .map(|device| {
-            let pem = BASE64
-                .decode(&device.certificate)
-                .map_err(Error::Base64DecodeFailed)?;
-            let chain = Certificate::load_pem_chain(&pem).map_err(Error::ParseDerCertError)?;
-            let leaf = chain
-                .first()
-                .ok_or_else(|| Error::ItaError("GPU certificate chain is empty".to_string()))?;
-            Ok(to_decimal(leaf.tbs_certificate.serial_number.as_bytes()))
+            ueid(&device.certificate)
+                .map_err(|e| Error::ItaError(format!("Failed to read a GPU's ueid: {e}")))
         })
         .collect()
 }
 
-/// Big-endian unsigned bytes as a decimal string.
-fn to_decimal(bytes: &[u8]) -> String {
-    // Little-endian decimal digits, multiplied by 256 and added to, one byte at a time.
-    let mut digits: Vec<u8> = vec![];
-    for &byte in bytes {
-        let mut carry = u32::from(byte);
-        for digit in &mut digits {
-            let value = u32::from(*digit) * 256 + carry;
-            *digit = (value % 10) as u8;
-            carry = value / 10;
-        }
-        while carry > 0 {
-            digits.push((carry % 10) as u8);
-            carry /= 10;
-        }
-    }
-    if digits.is_empty() {
-        return "0".to_string();
-    }
-    digits.iter().rev().map(|d| char::from(b'0' + d)).collect()
+fn ueid(certificate: &str) -> Result<String> {
+    let pem = BASE64
+        .decode(certificate)
+        .map_err(Error::Base64DecodeFailed)?;
+    let leaf = CertificateDer::from_pem_slice(&pem).map_err(|e| Error::ItaError(e.to_string()))?;
+    let leaf = Certificate::from_der(&leaf).map_err(Error::ParseDerCertError)?;
+    Ok(BigUint::from_bytes_be(leaf.tbs_certificate.serial_number.as_bytes()).to_string())
 }
 
 /// Derive runtime data hash according to ITA expectations.
@@ -312,7 +297,11 @@ mod tests {
 
     #[test]
     fn gpu_ueids_rejects_a_bad_certificate() {
-        for certificate in ["!!!not-base64!!!".to_string(), BASE64.encode("not a pem")] {
+        for certificate in [
+            "!!!not-base64!!!".to_string(),
+            BASE64.encode("not a pem"),
+            String::new(),
+        ] {
             let gpu = ItaNvgpuEvidence {
                 devices: vec![ItaGpuDevice {
                     evidence: String::new(),
@@ -322,26 +311,6 @@ mod tests {
                 runtime_data_hash: [0; 32],
             };
             assert!(gpu_ueids(Some(&gpu)).is_err());
-        }
-    }
-
-    #[test]
-    fn to_decimal_known_answers() {
-        // Leaf serials and ueids of two H100s, from real ITA tokens.
-        let cases = [
-            (
-                "4ABFCAF8EF3D4814E10FC12AD15B5CBDE220699A",
-                "426742440763672368864520930710313134034702592410",
-            ),
-            (
-                "6B7415A31B938E6FC301EFC119197133702F13D3",
-                "613450783781866068936752685774901656144420213715",
-            ),
-            ("00FF", "255"),
-            ("", "0"),
-        ];
-        for (serial, decimal) in cases {
-            assert_eq!(to_decimal(&hex::decode(serial).unwrap()), decimal);
         }
     }
 }
