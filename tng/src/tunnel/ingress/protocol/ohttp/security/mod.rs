@@ -334,7 +334,7 @@ impl OHttpSecurityLayer {
         )
         .await
         .map_err(|error| {
-            tracing::error!(?error, "Failed to fetch key config");
+            tracing::warn!(?error, "Failed to fetch key config");
             TngError::RequestKeyConfigFailed(error)
         })
     }
