@@ -4,6 +4,7 @@ use base64::engine::general_purpose::STANDARD as BASE64;
 use base64::Engine as _;
 use kbs_types::Tee;
 use sha2::{Digest, Sha512};
+use x509_cert::Certificate;
 
 use crate::errors::*;
 
@@ -91,6 +92,46 @@ pub(crate) fn parse_gpu_evidence(
         arch,
         runtime_data_hash,
     }))
+}
+
+/// Each GPU's `ueid`, as NRAS reports it in the ITA token: the serial number of the first
+/// certificate in the GPU's chain, in decimal.
+pub(crate) fn gpu_ueids(gpu: Option<&ItaNvgpuEvidence>) -> Result<Vec<String>> {
+    gpu.map_or(&[][..], |gpu| &gpu.devices)
+        .iter()
+        .map(|device| {
+            let pem = BASE64
+                .decode(&device.certificate)
+                .map_err(Error::Base64DecodeFailed)?;
+            let chain = Certificate::load_pem_chain(&pem).map_err(Error::ParseDerCertError)?;
+            let leaf = chain
+                .first()
+                .ok_or_else(|| Error::ItaError("GPU certificate chain is empty".to_string()))?;
+            Ok(to_decimal(leaf.tbs_certificate.serial_number.as_bytes()))
+        })
+        .collect()
+}
+
+/// Big-endian unsigned bytes as a decimal string.
+fn to_decimal(bytes: &[u8]) -> String {
+    // Little-endian decimal digits, multiplied by 256 and added to, one byte at a time.
+    let mut digits: Vec<u8> = vec![];
+    for &byte in bytes {
+        let mut carry = u32::from(byte);
+        for digit in &mut digits {
+            let value = u32::from(*digit) * 256 + carry;
+            *digit = (value % 10) as u8;
+            carry = value / 10;
+        }
+        while carry > 0 {
+            digits.push((carry % 10) as u8);
+            carry /= 10;
+        }
+    }
+    if digits.is_empty() {
+        return "0".to_string();
+    }
+    digits.iter().rev().map(|d| char::from(b'0' + d)).collect()
 }
 
 /// Derive runtime data hash according to ITA expectations.
@@ -245,5 +286,62 @@ mod tests {
     #[test]
     fn runtime_data_hash_invalid_base64_nonce() {
         assert!(derive_runtime_data_hash(Some(&bad_nonce()), SAMPLE_RUNTIME_DATA).is_err());
+    }
+
+    // -- gpu_ueids --
+
+    #[test]
+    fn gpu_ueids_reads_the_first_certificate_serial() {
+        // Leaf serial 4ABFCAF8…220699A, as on an H100 whose token ueid is the decimal below,
+        // followed by a certificate with another serial.
+        let chain = include_str!("test_cases/gpu_cert_chain.pem");
+        let gpu = ItaNvgpuEvidence {
+            devices: vec![ItaGpuDevice {
+                evidence: String::new(),
+                certificate: BASE64.encode(chain),
+            }],
+            arch: "HOPPER".into(),
+            runtime_data_hash: [0; 32],
+        };
+        assert_eq!(
+            gpu_ueids(Some(&gpu)).unwrap(),
+            ["426742440763672368864520930710313134034702592410"]
+        );
+        assert!(gpu_ueids(None).unwrap().is_empty());
+    }
+
+    #[test]
+    fn gpu_ueids_rejects_a_bad_certificate() {
+        for certificate in ["!!!not-base64!!!".to_string(), BASE64.encode("not a pem")] {
+            let gpu = ItaNvgpuEvidence {
+                devices: vec![ItaGpuDevice {
+                    evidence: String::new(),
+                    certificate,
+                }],
+                arch: "HOPPER".into(),
+                runtime_data_hash: [0; 32],
+            };
+            assert!(gpu_ueids(Some(&gpu)).is_err());
+        }
+    }
+
+    #[test]
+    fn to_decimal_known_answers() {
+        // Leaf serials and ueids of two H100s, from real ITA tokens.
+        let cases = [
+            (
+                "4ABFCAF8EF3D4814E10FC12AD15B5CBDE220699A",
+                "426742440763672368864520930710313134034702592410",
+            ),
+            (
+                "6B7415A31B938E6FC301EFC119197133702F13D3",
+                "613450783781866068936752685774901656144420213715",
+            ),
+            ("00FF", "255"),
+            ("", "0"),
+        ];
+        for (serial, decimal) in cases {
+            assert_eq!(to_decimal(&hex::decode(serial).unwrap()), decimal);
+        }
     }
 }

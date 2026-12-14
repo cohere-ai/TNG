@@ -10,7 +10,7 @@ use tokio::sync::RwLock;
 use crate::errors::*;
 use crate::tee::{GenericVerifier, ReportData};
 
-use super::evidence::ItaNonce;
+use super::evidence::{ItaNonce, GPU_UEIDS_CLAIM};
 use super::token::ItaToken;
 
 const ITA_JWKS_PATH: &str = "/certs";
@@ -286,9 +286,9 @@ impl ItaVerifier {
     /// `eat_nonce` is only the nonce ITA asked NRAS to look for; ITA still issues a token when the
     /// GPU's signed report holds another one, so the report's nonce-match claim is checked too.
     fn check_gpu_nonce_binding(claims: &Value) -> Result<()> {
-        let Some(nvgpu) = claims.get("nvgpu") else {
+        if claims.get("nvgpu").is_none() {
             return Ok(());
-        };
+        }
 
         let challenge_token = Self::tdx_runtime_data(claims)
             .and_then(|runtime_data| runtime_data.get("challenge_token"))
@@ -304,11 +304,7 @@ impl ItaVerifier {
         })?;
         let expected = hex::encode(nonce.gpu_nonce()?);
 
-        let gpus: Vec<&Value> = match nvgpu.get("claim_details") {
-            Some(Value::Object(gpus)) => gpus.values().collect(),
-            Some(Value::Array(gpus)) => gpus.iter().collect(),
-            _ => vec![],
-        };
+        let gpus = Self::gpus(claims);
         if gpus.is_empty() {
             return Err(Error::ItaError(
                 "ITA token has GPU claims but no nvgpu claim_details".to_string(),
@@ -329,6 +325,42 @@ impl ItaVerifier {
         }
 
         Ok(())
+    }
+
+    /// Requires the token's GPUs to be exactly the ones the attester listed by `ueid` in the TDX
+    /// runtime data, which the quote covers. This ties the GPUs to this CVM. Runtime data without
+    /// the list, from attesters before it was added, is not checked.
+    fn check_gpu_identity_binding(claims: &Value) -> Result<()> {
+        let Some(listed) = Self::tdx_runtime_data(claims)
+            .and_then(|runtime_data| runtime_data.get(GPU_UEIDS_CLAIM))
+        else {
+            return Ok(());
+        };
+        let listed = listed
+            .as_array()
+            .and_then(|ueids| sorted(ueids.iter().map(Value::as_str)));
+        let attested = sorted(
+            Self::gpus(claims)
+                .into_iter()
+                .map(|gpu| gpu.get("ueid").and_then(Value::as_str)),
+        );
+        if listed.is_none() || listed != attested {
+            return Err(Error::ItaError(format!(
+                "GPUs in the ITA token {attested:?} are not the ones listed in tdx runtime data {listed:?}"
+            )));
+        }
+        Ok(())
+    }
+
+    fn gpus(claims: &Value) -> Vec<&Value> {
+        match claims
+            .get("nvgpu")
+            .and_then(|nvgpu| nvgpu.get("claim_details"))
+        {
+            Some(Value::Object(gpus)) => gpus.values().collect(),
+            Some(Value::Array(gpus)) => gpus.iter().collect(),
+            _ => vec![],
+        }
     }
 
     fn check_policy_matching(&self, claims: &Value) -> Result<()> {
@@ -408,6 +440,7 @@ impl GenericVerifier for ItaVerifier {
         let claims = self.verify_jwt(token).await?;
         Self::check_runtime_data_binding(&claims, report_data)?;
         Self::check_gpu_nonce_binding(&claims)?;
+        Self::check_gpu_identity_binding(&claims)?;
         self.check_policy_matching(&claims)?;
         #[cfg(feature = "verifier-ita-rp-policy")]
         if let Some(source) = &self.rp_policy_source {
@@ -416,6 +449,13 @@ impl GenericVerifier for ItaVerifier {
 
         Ok(())
     }
+}
+
+/// The UEIDs in sorted order, or `None` if any is missing.
+fn sorted<'a>(ueids: impl Iterator<Item = Option<&'a str>>) -> Option<Vec<&'a str>> {
+    let mut ueids = ueids.collect::<Option<Vec<_>>>()?;
+    ueids.sort_unstable();
+    Some(ueids)
 }
 
 // ---------------------------------------------------------------------------
@@ -795,5 +835,62 @@ mod tests {
         ItaVerifier::check_gpu_nonce_binding(&json!({})).unwrap();
         ItaVerifier::check_gpu_nonce_binding(&json!({"tdx": {"attester_runtime_data": {}}}))
             .unwrap();
+    }
+
+    // ---- check_gpu_identity_binding ----
+
+    /// Claims whose runtime data lists `listed` and whose GPUs have the `attested` ueids.
+    fn identity_claims(listed: Value, attested: &[&str]) -> Value {
+        let gpus: serde_json::Map<String, Value> = attested
+            .iter()
+            .enumerate()
+            .map(|(i, ueid)| (format!("GPU-{i}"), json!({"ueid": ueid})))
+            .collect();
+        let mut claims = json!({"tdx": {"attester_runtime_data": {"gpu_ueids": listed}}});
+        if !gpus.is_empty() {
+            claims["nvgpu"] = json!({"claim_details": gpus});
+        }
+        claims
+    }
+
+    #[test]
+    fn gpu_identity_binding_same_gpus_pass() {
+        for (listed, attested) in [(json!(["1", "2"]), &["2", "1"][..]), (json!([]), &[][..])] {
+            let claims = identity_claims(listed, attested);
+            ItaVerifier::check_gpu_identity_binding(&claims).unwrap();
+        }
+    }
+
+    #[test]
+    fn gpu_identity_binding_other_gpus_fail() {
+        for (listed, attested) in [
+            (json!(["1", "2"]), &["1", "3"][..]),
+            (json!(["1", "2"]), &["1"][..]),
+            (json!(["1"]), &["1", "2"][..]),
+            (json!(["1"]), &[][..]),
+            (json!([]), &["1"][..]),
+            (json!("1"), &["1"][..]),
+            (json!([1]), &["1"][..]),
+        ] {
+            let claims = identity_claims(listed, attested);
+            assert!(
+                ItaVerifier::check_gpu_identity_binding(&claims).is_err(),
+                "should reject {claims}"
+            );
+        }
+        let claims = json!({
+            "tdx": {"attester_runtime_data": {"gpu_ueids": ["1"]}},
+            "nvgpu": {"claim_details": {"GPU-0": {}}},
+        });
+        assert!(ItaVerifier::check_gpu_identity_binding(&claims).is_err());
+    }
+
+    #[test]
+    fn gpu_identity_binding_without_a_list_skips_check() {
+        let claims = json!({
+            "tdx": {"attester_runtime_data": {}},
+            "nvgpu": {"claim_details": {"GPU-0": {"ueid": "1"}}},
+        });
+        ItaVerifier::check_gpu_identity_binding(&claims).unwrap();
     }
 }
