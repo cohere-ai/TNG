@@ -26,10 +26,10 @@
                 "key": {
                     "peers": [],
                     "port": 8301,
-                    "rotation_interval": 300,
+                    "rotation_interval": 1800,
                     "source": "peer_shared",
                     "push_pull_interval": 5,
-                    "activation_delay": 15,
+                    "activation_delay": 120,
                     "join_max_attempts": 0,
                     "join_retry_interval": 5,
                     "self_check": true

@@ -56,6 +56,7 @@ pub async fn create_converter(
             policy_ids,
             required_tee_classes,
             verifier_config,
+            token_duration_minutes,
         } => {
             // Validation has already established that there is exactly one.
             let policy_id = policy_ids
@@ -87,6 +88,7 @@ pub async fn create_converter(
                     &policies,
                     verifier_config.clone(),
                     required_tee_classes,
+                    *token_duration_minutes,
                 )
                 .await?,
             );
