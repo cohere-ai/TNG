@@ -3,7 +3,7 @@ use std::collections::HashMap;
 use base64::engine::general_purpose::STANDARD as BASE64;
 use base64::Engine as _;
 use kbs_types::Tee;
-use sha2::{Digest, Sha256, Sha512};
+use sha2::{Digest, Sha512};
 
 use crate::errors::*;
 
@@ -91,21 +91,6 @@ pub(crate) fn parse_gpu_evidence(
         arch,
         runtime_data_hash,
     }))
-}
-
-/// Derive `SHA-256(decode(nonce.val) || decode(nonce.iat))` for additional evidence collection
-/// (used in GPU evidence collection).
-pub(crate) fn derive_additional_evidence_runtime_data_hash(nonce: &ItaNonce) -> Result<[u8; 32]> {
-    let val_bytes = BASE64
-        .decode(&nonce.val)
-        .map_err(Error::Base64DecodeFailed)?;
-    let iat_bytes = BASE64
-        .decode(&nonce.iat)
-        .map_err(Error::Base64DecodeFailed)?;
-    let mut hasher = Sha256::new();
-    hasher.update(&val_bytes);
-    hasher.update(&iat_bytes);
-    Ok(hasher.finalize().into())
 }
 
 /// Derive runtime data hash according to ITA expectations.
@@ -222,23 +207,6 @@ mod tests {
     #[test]
     fn parse_gpu_evidence_invalid_json() {
         assert!(parse_gpu_evidence(b"not json", [0u8; 32]).is_err());
-    }
-
-    // -- derive_additional_evidence_runtime_data_hash --
-
-    #[test]
-    fn additional_evidence_hash_known_answer() {
-        let hash = derive_additional_evidence_runtime_data_hash(&sample_nonce()).unwrap();
-        // SHA-256("hello" || "world")
-        assert_eq!(
-            hex::encode(hash),
-            "936a185caaa266bb9cbe981e9e05cb78cd732b0b3280eb944412bb6f8f8f07af"
-        );
-    }
-
-    #[test]
-    fn additional_evidence_hash_invalid_base64() {
-        assert!(derive_additional_evidence_runtime_data_hash(&bad_nonce()).is_err());
     }
 
     // -- derive_runtime_data_hash --
