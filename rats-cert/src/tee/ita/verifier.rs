@@ -280,11 +280,11 @@ impl ItaVerifier {
     }
 
     /// Requires every GPU in the token to have been attested with the nonce bound into the TDX
-    /// quote, `SHA-256(nonce.val || nonce.iat)`. This is what ties the GPUs to the CPU.
+    /// quote, `SHA-256(nonce.val || nonce.iat)`. This proves the GPU evidence is fresh for this
+    /// challenge.
     ///
-    /// Whether each GPU report actually matched its `eat_nonce` is left to the ITA appraisal
-    /// policy (`x-nvidia-gpu-attestation-report-nonce-match`): ITA still issues a token when it
-    /// doesn't.
+    /// `eat_nonce` is only the nonce ITA asked NRAS to look for; ITA still issues a token when the
+    /// GPU's signed report holds another one, so the report's nonce-match claim is checked too.
     fn check_gpu_nonce_binding(claims: &Value) -> Result<()> {
         let Some(nvgpu) = claims.get("nvgpu") else {
             return Ok(());
@@ -320,6 +320,11 @@ impl ItaVerifier {
                 return Err(Error::ItaError(format!(
                     "GPU eat_nonce {eat_nonce:?} does not match the TDX challenge_token, expected {expected}"
                 )));
+            }
+            if gpu.get("x-nvidia-gpu-attestation-report-nonce-match") != Some(&Value::Bool(true)) {
+                return Err(Error::ItaError(
+                    "GPU attestation report was not made with the token's eat_nonce".to_string(),
+                ));
             }
         }
 
@@ -735,26 +740,39 @@ mod tests {
         })
     }
 
+    fn gpu(eat_nonce: &str, report_nonce_match: bool) -> Value {
+        json!({
+            "eat_nonce": eat_nonce,
+            "x-nvidia-gpu-attestation-report-nonce-match": report_nonce_match,
+        })
+    }
+
     #[test]
     fn gpu_nonce_binding_matching_passes() {
         let claims = gpu_claims(
             Some(CHALLENGE_TOKEN),
             json!({
-                "GPU-0": {"eat_nonce": GPU_NONCE},
-                "GPU-1": {"eat_nonce": GPU_NONCE.to_uppercase()},
+                "GPU-0": gpu(GPU_NONCE, true),
+                "GPU-1": gpu(&GPU_NONCE.to_uppercase(), true),
             }),
         );
         ItaVerifier::check_gpu_nonce_binding(&claims).unwrap();
-        let claims = gpu_claims(Some(CHALLENGE_TOKEN), json!([{"eat_nonce": GPU_NONCE}]));
+        let claims = gpu_claims(Some(CHALLENGE_TOKEN), json!([gpu(GPU_NONCE, true)]));
         ItaVerifier::check_gpu_nonce_binding(&claims).unwrap();
     }
 
     #[test]
     fn gpu_nonce_binding_any_mismatch_fails() {
-        for other in [json!({"eat_nonce": "00".repeat(32)}), json!({})] {
+        for other in [
+            gpu(&"00".repeat(32), true),
+            // ITA's answer when the GPU's signed report holds another nonce.
+            gpu(GPU_NONCE, false),
+            json!({"eat_nonce": GPU_NONCE}),
+            json!({}),
+        ] {
             let claims = gpu_claims(
                 Some(CHALLENGE_TOKEN),
-                json!({"GPU-0": {"eat_nonce": GPU_NONCE}, "GPU-1": other}),
+                json!({"GPU-0": gpu(GPU_NONCE, true), "GPU-1": other}),
             );
             assert!(ItaVerifier::check_gpu_nonce_binding(&claims).is_err());
         }
@@ -762,9 +780,9 @@ mod tests {
 
     #[test]
     fn gpu_nonce_binding_needs_challenge_token_and_gpus() {
-        let claims = gpu_claims(None, json!({"GPU-0": {"eat_nonce": GPU_NONCE}}));
+        let claims = gpu_claims(None, json!({"GPU-0": gpu(GPU_NONCE, true)}));
         assert!(ItaVerifier::check_gpu_nonce_binding(&claims).is_err());
-        let claims = gpu_claims(Some("not json"), json!({"GPU-0": {"eat_nonce": GPU_NONCE}}));
+        let claims = gpu_claims(Some("not json"), json!({"GPU-0": gpu(GPU_NONCE, true)}));
         assert!(ItaVerifier::check_gpu_nonce_binding(&claims).is_err());
         for empty in [json!({}), json!([]), json!(null)] {
             let claims = gpu_claims(Some(CHALLENGE_TOKEN), empty);
