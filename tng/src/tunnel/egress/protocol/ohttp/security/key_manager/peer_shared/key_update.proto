@@ -33,15 +33,21 @@ message KeyInfo {
 }
 
 message KeyConfig {
+  // Field 4 held a PKCS#8 PEM private key before TNG moved to upstream ohttp.
+  reserved 4;
+  reserved "sk";
+
   uint32 key_id = 1;
   Kem kem = 2;
   repeated SymmetricSuite symmetric = 3;
-  string sk = 4;
+  // The seed the key pair is derived from (RFC 9180 DeriveKeyPair). As secret as the private key.
+  bytes seed = 5;
 }
 
 enum Kem {
   KEM_RESERVED = 0;
   X25519_SHA256 = 32;
+  X_WING = 25722; // 0x647a
 }
 
 message SymmetricSuite {

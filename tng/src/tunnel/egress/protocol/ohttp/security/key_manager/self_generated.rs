@@ -3,7 +3,7 @@ use crate::tunnel::egress::protocol::ohttp::security::key_manager::callback_mana
     CallbackManager, KeyChangeCallback, KeyChangeEvent,
 };
 use crate::tunnel::egress::protocol::ohttp::security::key_manager::{
-    KeyInfo, KeyManager, KeyStatus,
+    generate_key, KeyInfo, KeyManager, KeyStatus, KEMS,
 };
 use crate::tunnel::ohttp::key_config::{KeyConfigExtend, PublicKeyData};
 use crate::tunnel::utils::runtime::supervised_task::SupervisedTaskResult;
@@ -120,32 +120,6 @@ impl RandomKeyManagerInner {
         Duration::from_secs(1) // at least 1 second
     }
 
-    /// Generate a new key with the specified ID
-    fn generate_key_config(&self, key_id: u8) -> Result<ohttp::KeyConfig, TngError> {
-        // Create key config with X25519Sha256 KEM and multiple symmetric algorithms
-        let config = ohttp::KeyConfig::new(
-            key_id,
-            ohttp::hpke::Kem::X25519Sha256,
-            vec![
-                ohttp::SymmetricSuite::new(
-                    ohttp::hpke::Kdf::HkdfSha256,
-                    ohttp::hpke::Aead::ChaCha20Poly1305,
-                ),
-                ohttp::SymmetricSuite::new(
-                    ohttp::hpke::Kdf::HkdfSha256,
-                    ohttp::hpke::Aead::Aes256Gcm,
-                ),
-                ohttp::SymmetricSuite::new(
-                    ohttp::hpke::Kdf::HkdfSha256,
-                    ohttp::hpke::Aead::Aes128Gcm,
-                ),
-            ],
-        )
-        .map_err(TngError::from)?;
-
-        Ok(config)
-    }
-
     /// Refresh keys based on their expiration times
     ///
     /// This method should be called periodically to manage key lifecycle:
@@ -203,19 +177,7 @@ impl RandomKeyManagerInner {
             .any(|key_info| matches!(key_info.status, KeyStatus::Active | KeyStatus::Propagating));
 
         if need_new_key {
-            tracing::debug!("Generating new OHTTP key");
-            let new_key_id = (0..u8::MAX)
-                .find(|id| {
-                    !keys
-                        .values()
-                        .any(|key_info| key_info.key_config.key_id() == *id)
-                })
-                .unwrap_or_else(|| {
-                    tracing::warn!("No unused key ID found, generating key with ID 0 instead");
-                    0
-                });
-
-            let key_config = self.generate_key_config(new_key_id)?;
+            tracing::debug!("Generating new OHTTP keys");
             let created_at = now;
 
             // Cold start: no existing keys at all, activate immediately.
@@ -236,21 +198,41 @@ impl RandomKeyManagerInner {
                 KeyStatus::Propagating
             };
 
-            let key_info = KeyInfo {
-                key_config,
-                status,
-                created_at,
-                active_at,
-                stale_at,
-                expire_at,
-            };
-            tracing::info!(?key_info, "New OHTTP key generated");
-            self.callback_manager
-                .trigger(&KeyChangeEvent::Created {
-                    key_info: Cow::Borrowed(&key_info),
-                })
-                .await;
-            keys.insert(key_info.key_config.public_key_data()?, key_info);
+            // One key per KEM, sharing timestamps. Generate them all before inserting any, and
+            // insert under this write lock, so that clients never see one without the others.
+            let mut new_keys = Vec::with_capacity(KEMS.len());
+            for kem in KEMS {
+                let new_key_id = (0..u8::MAX)
+                    .find(|id| {
+                        !keys
+                            .values()
+                            .chain(&new_keys)
+                            .any(|key_info: &KeyInfo| key_info.key_config.key_id() == *id)
+                    })
+                    .unwrap_or_else(|| {
+                        tracing::warn!("No unused key ID found, generating key with ID 0 instead");
+                        0
+                    });
+                let (seed, key_config) = generate_key(new_key_id, kem)?;
+                new_keys.push(KeyInfo {
+                    key_config,
+                    seed,
+                    status,
+                    created_at,
+                    active_at,
+                    stale_at,
+                    expire_at,
+                });
+            }
+            for key_info in new_keys {
+                tracing::info!(?key_info, "New OHTTP key generated");
+                self.callback_manager
+                    .trigger(&KeyChangeEvent::Created {
+                        key_info: Cow::Borrowed(&key_info),
+                    })
+                    .await;
+                keys.insert(key_info.key_config.public_key_data()?, key_info);
+            }
         }
 
         Ok(())
@@ -326,6 +308,7 @@ impl Drop for SelfGeneratedKeyManager {
 mod tests {
     use super::*;
     use crate::tests::run_test_with_tokio_runtime;
+    use std::collections::HashSet;
 
     #[tokio::test]
     async fn activation_delay_rejects_invalid_config() {
@@ -370,6 +353,37 @@ mod tests {
         tokio::time::sleep(wait).await;
     }
 
+    fn key_ids(keys: &[KeyInfo]) -> HashSet<u8> {
+        keys.iter().map(|k| k.key_config.key_id()).collect()
+    }
+
+    fn kems(keys: &[KeyInfo]) -> HashSet<u16> {
+        keys.iter().map(|k| k.key_config.kem().into()).collect()
+    }
+
+    #[tokio::test]
+    async fn each_rotation_creates_one_key_per_kem() {
+        run_test_with_tokio_runtime(|rt| async move {
+            let manager = SelfGeneratedKeyManager::new_with_auto_refresh(rt, 300, 0)
+                .await
+                .unwrap();
+            tokio::time::sleep(Duration::from_millis(100)).await;
+
+            let keys = manager.get_client_visible_keys().await.unwrap();
+            assert_eq!(keys.len(), KEMS.len());
+            assert_eq!(kems(&keys), KEMS.iter().map(|&k| k.into()).collect());
+            assert_eq!(key_ids(&keys).len(), KEMS.len(), "key IDs are distinct");
+            assert!(
+                keys.iter().all(|k| k.expire_at == keys[0].expire_at),
+                "keys of one rotation share timestamps"
+            );
+
+            Ok(())
+        })
+        .await
+        .unwrap();
+    }
+
     #[tokio::test]
     async fn stale_key_serves_as_fallback_during_activation_delay() {
         run_test_with_tokio_runtime(|rt| async move {
@@ -378,24 +392,32 @@ mod tests {
                 .unwrap();
             tokio::time::sleep(Duration::from_millis(100)).await;
 
-            let k1 = &manager.get_client_visible_keys().await.unwrap()[0];
-            let k1_id = k1.key_config.key_id();
-            assert_eq!(k1.active_at, k1.created_at, "cold-start key has no delay");
+            let first = manager.get_client_visible_keys().await.unwrap();
+            let first_ids = key_ids(&first);
+            assert!(
+                first.iter().all(|k| k.active_at == k.created_at),
+                "cold-start keys have no delay"
+            );
 
-            // Wait for K1 to go stale -> K2 created but not yet active
-            sleep_until(k1.stale_at).await;
-            let fb = manager.get_client_visible_keys().await.unwrap();
-            assert_eq!(fb[0].key_config.key_id(), k1_id, "stale K1 is the fallback");
+            // Wait for the first keys to go stale -> new keys created but not yet active
+            sleep_until(first[0].stale_at).await;
+            let fallback = manager.get_client_visible_keys().await.unwrap();
+            assert_eq!(key_ids(&fallback), first_ids, "stale keys are the fallback");
 
-            // Verify K2 timing, then wait for it to activate
-            let k2 = manager.get_fist_key_by_key_id(k1_id + 1).await.unwrap();
-            let k2_id = k2.key_config.key_id();
-            assert_eq!(k2.active_at, k2.created_at + Duration::from_secs(1));
-            sleep_until(k2.active_at).await;
+            // Verify the new keys' timing, then wait for them to activate
+            let all = manager.get_all_keys().await.unwrap();
+            let second: Vec<_> = all
+                .into_iter()
+                .filter(|k| !first_ids.contains(&k.key_config.key_id()))
+                .collect();
+            assert_eq!(second.len(), KEMS.len());
+            for k in &second {
+                assert_eq!(k.active_at, k.created_at + Duration::from_secs(1));
+            }
+            sleep_until(second[0].active_at).await;
 
-            let keys = manager.get_client_visible_keys().await.unwrap();
-            assert_ne!(keys[0].key_config.key_id(), k1_id, "K2 now visible");
-            assert_eq!(keys[0].key_config.key_id(), k2_id, "K2 is the active key");
+            let visible = manager.get_client_visible_keys().await.unwrap();
+            assert_eq!(key_ids(&visible), key_ids(&second), "new keys now visible");
 
             Ok(())
         })
@@ -409,16 +431,25 @@ mod tests {
             let manager = SelfGeneratedKeyManager::new_with_auto_refresh(rt, 2, 1)
                 .await
                 .unwrap();
-            // wait for first key to be generated and go stale, second key to be generated but not yet active
+            // wait for the first keys to be generated and go stale, and the next ones to be
+            // generated but not yet active
             tokio::time::sleep(Duration::from_millis(2500)).await;
 
-            // get_all_keys must include both K1 (stale) and K2 (pending)
+            // get_all_keys must include both the stale and the pending keys
             let all = manager.get_all_keys().await.unwrap();
-            assert_eq!(all.len(), 2, "both stale and pending keys are returned");
+            assert_eq!(
+                all.len(),
+                2 * KEMS.len(),
+                "both stale and pending keys are returned"
+            );
             let now = SystemTime::now();
             let (stale, not_stale): (Vec<_>, Vec<_>) = all.iter().partition(|k| now >= k.stale_at);
-            assert_eq!(stale.len(), 1, "one key should be stale");
-            assert_eq!(not_stale.len(), 1, "one key should not be stale");
+            assert_eq!(stale.len(), KEMS.len(), "one rotation should be stale");
+            assert_eq!(
+                not_stale.len(),
+                KEMS.len(),
+                "one rotation should not be stale"
+            );
 
             Ok(())
         })

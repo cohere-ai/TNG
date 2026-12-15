@@ -25,6 +25,6 @@ pub(crate) trait KeyConfigExtend {
 
 impl KeyConfigExtend for ohttp::KeyConfig {
     fn public_key_data(&self) -> Result<PublicKeyData, TngError> {
-        Ok(PublicKeyData::new(self.pk_data()?))
+        Ok(PublicKeyData::new(self.encoded_public_key()?))
     }
 }
