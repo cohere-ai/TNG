@@ -6038,6 +6038,7 @@ dependencies = [
  "jsonwebtoken",
  "kbs-types",
  "key-value-storage",
+ "num-bigint 0.4.8",
  "p256",
  "pkcs8",
  "prost",

@@ -3,7 +3,12 @@ use std::collections::HashMap;
 use base64::engine::general_purpose::STANDARD as BASE64;
 use base64::Engine as _;
 use kbs_types::Tee;
+use num_bigint::BigUint;
+use rustls_pki_types::pem::PemObject;
+use rustls_pki_types::CertificateDer;
 use sha2::{Digest, Sha512};
+use x509_cert::der::Decode;
+use x509_cert::Certificate;
 
 use crate::errors::*;
 
@@ -91,6 +96,27 @@ pub(crate) fn parse_gpu_evidence(
         arch,
         runtime_data_hash,
     }))
+}
+
+/// Each GPU's `ueid`, as NRAS reports it in the ITA token: the serial number of the first
+/// certificate in the GPU's chain, in decimal.
+pub(crate) fn gpu_ueids(gpu: Option<&ItaNvgpuEvidence>) -> Result<Vec<String>> {
+    gpu.map_or(&[][..], |gpu| &gpu.devices)
+        .iter()
+        .map(|device| {
+            ueid(&device.certificate)
+                .map_err(|e| Error::ItaError(format!("Failed to read a GPU's ueid: {e}")))
+        })
+        .collect()
+}
+
+fn ueid(certificate: &str) -> Result<String> {
+    let pem = BASE64
+        .decode(certificate)
+        .map_err(Error::Base64DecodeFailed)?;
+    let leaf = CertificateDer::from_pem_slice(&pem).map_err(|e| Error::ItaError(e.to_string()))?;
+    let leaf = Certificate::from_der(&leaf).map_err(Error::ParseDerCertError)?;
+    Ok(BigUint::from_bytes_be(leaf.tbs_certificate.serial_number.as_bytes()).to_string())
 }
 
 /// Derive runtime data hash according to ITA expectations.
@@ -245,5 +271,46 @@ mod tests {
     #[test]
     fn runtime_data_hash_invalid_base64_nonce() {
         assert!(derive_runtime_data_hash(Some(&bad_nonce()), SAMPLE_RUNTIME_DATA).is_err());
+    }
+
+    // -- gpu_ueids --
+
+    #[test]
+    fn gpu_ueids_reads_the_first_certificate_serial() {
+        // Leaf serial 4ABFCAF8…220699A, as on an H100 whose token ueid is the decimal below,
+        // followed by a certificate with another serial.
+        let chain = include_str!("test_cases/gpu_cert_chain.pem");
+        let gpu = ItaNvgpuEvidence {
+            devices: vec![ItaGpuDevice {
+                evidence: String::new(),
+                certificate: BASE64.encode(chain),
+            }],
+            arch: "HOPPER".into(),
+            runtime_data_hash: [0; 32],
+        };
+        assert_eq!(
+            gpu_ueids(Some(&gpu)).unwrap(),
+            ["426742440763672368864520930710313134034702592410"]
+        );
+        assert!(gpu_ueids(None).unwrap().is_empty());
+    }
+
+    #[test]
+    fn gpu_ueids_rejects_a_bad_certificate() {
+        for certificate in [
+            "!!!not-base64!!!".to_string(),
+            BASE64.encode("not a pem"),
+            String::new(),
+        ] {
+            let gpu = ItaNvgpuEvidence {
+                devices: vec![ItaGpuDevice {
+                    evidence: String::new(),
+                    certificate,
+                }],
+                arch: "HOPPER".into(),
+                runtime_data_hash: [0; 32],
+            };
+            assert!(gpu_ueids(Some(&gpu)).is_err());
+        }
     }
 }

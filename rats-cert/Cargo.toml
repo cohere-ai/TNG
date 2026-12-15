@@ -23,6 +23,7 @@ itertools = {workspace = true}
 jsonwebtoken = {workspace = true}
 kbs-types = {workspace = true}
 key-value-storage = {workspace = true, optional = true}
+num-bigint = {workspace = true, optional = true}
 p256 = {workspace = true, optional = true}
 pkcs8 = {workspace = true, optional = true}
 prost = {workspace = true, optional = true}
@@ -97,6 +98,7 @@ verifier-coco = [
 
 attester-ita = [
   "attester-coco",
+  "dep:num-bigint",
 ]
 verifier-ita = [
   "dep:reqwest",

@@ -9,8 +9,8 @@ use crate::tee::{
     serialize_canon_json, wrap_runtime_data_as_structed, GenericAttester, ReportData,
 };
 
-use super::attester_common::{derive_runtime_data_hash, parse_gpu_evidence};
-use super::evidence::{ItaEvidence, ItaNonce};
+use super::attester_common::{derive_runtime_data_hash, gpu_ueids, parse_gpu_evidence};
+use super::evidence::{ItaEvidence, ItaNonce, GPU_UEIDS_CLAIM};
 
 /// ITA-specific attester that fetches evidence via the API Server Rest (ASR)
 /// HTTP interface instead of talking to the Attestation Agent over ttrpc.
@@ -35,7 +35,7 @@ impl GenericAttester for ItaAsrAttester {
     type Evidence = ItaEvidence;
 
     async fn get_evidence(&self, report_data: &ReportData) -> Result<ItaEvidence> {
-        let runtime_data_value = wrap_runtime_data_as_structed(report_data)?;
+        let mut runtime_data_value = wrap_runtime_data_as_structed(report_data)?;
 
         // Nonce is optional: present in OHTTP flows (converter fetches it and puts
         // it into challenge_token), currently absent in RA-TLS cert generation.
@@ -73,6 +73,10 @@ impl GenericAttester for ItaAsrAttester {
             Some(blob) => parse_gpu_evidence(blob, ae_runtime_data_hash)?,
             None => None,
         };
+
+        // List the GPUs in the runtime data, which the TDX quote covers, so the verifier can tell
+        // they belong to this CVM.
+        runtime_data_value[GPU_UEIDS_CLAIM] = gpu_ueids(nvgpu_evidence.as_ref())?.into();
 
         let runtime_data_bytes = serialize_canon_json(&runtime_data_value)?;
 

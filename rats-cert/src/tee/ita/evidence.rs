@@ -35,6 +35,9 @@ impl ItaNonce {
     }
 }
 
+/// Runtime data key listing the `ueid` of every GPU the attester sent, empty when it has none.
+pub(crate) const GPU_UEIDS_CLAIM: &str = "gpu_ueids";
+
 /// Parsed Nvidia GPU device evidence ready for the ITAConverter.
 ///
 /// The attester is responsible for extracting this from whatever evidence
