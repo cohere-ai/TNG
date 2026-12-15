@@ -130,8 +130,8 @@ pub struct OHttpArgs {
 #[serde(tag = "source")]
 #[allow(clippy::large_enum_variant)]
 pub enum KeyArgs {
-    /// The TNG instance generates its own HPKE key pair (X25519) at startup
-    /// and automatically rotates it on a periodic basis.
+    /// The TNG instance generates its own HPKE key pairs (X25519 and X-Wing) at startup
+    /// and automatically rotates them on a periodic basis.
     #[serde(rename = "self_generated")]
     SelfGenerated {
         /// Interval (in seconds) between automatic key rotations.

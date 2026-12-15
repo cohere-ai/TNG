@@ -384,11 +384,13 @@ mod tests {
     fn derives_one_key_per_entry_with_its_position_as_key_id() -> anyhow::Result<()> {
         let keys = FileBasedKeyManager::parse_keys(&key_file(&[
             ("x25519_sha256", SEED_1),
-            ("x25519_sha256", SEED_2),
+            ("x_wing", SEED_2),
         ]))?;
         assert_eq!(keys.len(), 2);
         assert_eq!(keys[0].1.key_config.key_id(), 0);
+        assert_eq!(keys[0].1.key_config.kem(), Kem::X25519Sha256);
         assert_eq!(keys[1].1.key_config.key_id(), 1);
+        assert_eq!(keys[1].1.key_config.kem(), Kem::XWing);
         assert_ne!(keys[0].0, keys[1].0);
 
         // The same seed always gives the same key.
@@ -407,7 +409,6 @@ mod tests {
                 key_file(&[("x25519_sha256", SEED_2), ("x25519_sha256", SEED_2)]),
             ),
             ("short seed", key_file(&[("x25519_sha256", short)])),
-            ("unsupported KEM", key_file(&[("x_wing", SEED_2)])),
             ("unknown KEM", key_file(&[("p256", SEED_2)])),
             (
                 "not JSON",

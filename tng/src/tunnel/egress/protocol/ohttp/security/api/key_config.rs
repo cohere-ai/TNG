@@ -110,7 +110,14 @@ impl OhttpServerApi {
 
         let key_config_list = all_keys
             .into_iter()
-            .sorted_by_key(|key_info| key_info.key_config.key_id())
+            // X25519 first: clients that take the first key they can parse, including older TNG
+            // ingresses, keep using X25519. Newer ingresses look for X-Wing.
+            .sorted_by_key(|key_info| {
+                (
+                    key_info.key_config.kem() != ohttp::hpke::Kem::X25519Sha256,
+                    key_info.key_config.key_id(),
+                )
+            })
             .map(|key_info| key_info.key_config)
             .collect_vec();
 

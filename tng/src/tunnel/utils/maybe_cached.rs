@@ -73,6 +73,11 @@ impl Expire {
     }
 }
 
+/// How long a refresh waits after an invalidation, so that invalidations sent together are
+/// handled by one refresh. They arrive microseconds apart; this is well above tokio's 1 ms
+/// timer resolution.
+const INVALIDATE_DEBOUNCE: Duration = Duration::from_millis(10);
+
 type MaybeCachedUpdateFunc<T, E> = Arc<
     dyn Fn() -> Pin<Box<dyn TokioRuntimeSupportedFuture<Result<(T, Expire), E>>>>
         + Send
@@ -194,6 +199,9 @@ impl<
                                         expire = Expire::NoExpire;
                                     }
                                     Ok(()) = invalidator_rx.changed() => { // Only error when sender is dropped
+                                        // Let a burst of invalidations, such as one per key of a
+                                        // rotation, become a single refresh.
+                                        tokio_time::sleep(INVALIDATE_DEBOUNCE).await;
                                         let _ = invalidator_rx.borrow_and_update(); // consume the change
                                     }
                                     () = periodically_fut=> { /* nothing */ }
@@ -437,6 +445,42 @@ mod tests {
             // Verify the function was called 3 times
             assert_eq!(call_count.load(std::sync::atomic::Ordering::SeqCst), 3);
 
+            Ok(())
+        })
+        .await
+    }
+
+    #[tokio::test]
+    async fn test_maybe_cached_invalidations_sent_together_refresh_once() -> Result<()> {
+        run_test_with_tokio_runtime(|runtime| async move {
+            let call_count = std::sync::Arc::new(std::sync::atomic::AtomicU32::new(0));
+            let call_count_clone = call_count.clone();
+
+            let maybe_cached: MaybeCached<u32, anyhow::Error> = MaybeCached::new(
+                runtime,
+                RefreshStrategy::Periodically { interval: 3600 },
+                move || {
+                    let call_count_clone = call_count_clone.clone();
+                    Box::pin(async move {
+                        let count =
+                            call_count_clone.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
+                        Ok((count, Expire::NoExpire))
+                    })
+                },
+            )
+            .await
+            .expect("Failed to create MaybeCached");
+
+            // The second invalidation arrives once the refresh task has woken for the first,
+            // as when a key manager announces a rotation's keys one by one.
+            maybe_cached.invalidate();
+            tokio_time::sleep(tokio_time::Duration::from_millis(1)).await;
+            maybe_cached.invalidate();
+            tokio_time::sleep(tokio_time::Duration::from_millis(200)).await;
+
+            // The initial call and one refresh
+            assert_eq!(call_count.load(std::sync::atomic::Ordering::SeqCst), 2);
+            assert_eq!(*maybe_cached.get_latest().await?, 2);
             Ok(())
         })
         .await

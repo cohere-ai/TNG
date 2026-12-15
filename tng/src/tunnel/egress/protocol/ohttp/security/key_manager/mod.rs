@@ -20,8 +20,9 @@ pub mod file;
 pub mod peer_shared;
 pub mod self_generated;
 
-/// The KEMs that each key rotation creates a key for.
-pub const KEMS: [Kem; 1] = [Kem::X25519Sha256];
+/// The KEMs that each key rotation creates a key for. X25519 stays first so that clients
+/// which take the first advertised key, including older TNG ingresses, keep working.
+pub const KEMS: [Kem; 2] = [Kem::X25519Sha256, Kem::XWing];
 
 pub(crate) fn symmetric_suites() -> Vec<ohttp::SymmetricSuite> {
     [Aead::ChaCha20Poly1305, Aead::Aes256Gcm, Aead::Aes128Gcm]

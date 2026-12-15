@@ -343,8 +343,11 @@ impl OHttpClientInner {
         let bhttp_encoder = BhttpEncoder::from_request(request);
 
         // Encrypt to get the ohttp message
+        // Prefer the post-quantum hybrid KEM when the server offers it.
         let mut key_config = server_key_config_list
-            .first()
+            .iter()
+            .find(|key_config| key_config.kem() == ohttp::hpke::Kem::XWing)
+            .or_else(|| server_key_config_list.first())
             .context("No key config found")
             .map_err(TngError::ClientSelectHpkeConfigurationFailed)?
             .clone();
