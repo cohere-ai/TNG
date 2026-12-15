@@ -16,7 +16,9 @@ jobs:
         include:
           - { os: ubuntu-latest, target: x86_64,  manylinux: auto }
           - { os: ubuntu-latest, target: aarch64, manylinux: manylinux_2_28 }
-          - { os: macos-15-intel, target: x86_64 }
+          # Cross-built on arm64: it compiles in half the time it takes on
+          # macos-15-intel, and Homebrew no longer has prebuilt packages for Intel.
+          - { os: macos-15,      target: x86_64 }
           - { os: macos-15,      target: aarch64 }
           # - { os: windows-latest, target: x86_64 }  # tng crate doesn't compile on Windows yet
     runs-on: ${{ matrix.os }}
@@ -78,12 +80,22 @@ jobs:
       # linking is meant to prevent, so prove the extension module actually
       # imports. Skipped on aarch64 Linux, which is cross-built and cannot run
       # on this host.
+      # The x86_64 macOS wheel is cross-built on arm64, so it is tested under
+      # Rosetta with macOS's own python3, which ships for both architectures.
       - name: Smoke test the wheel
         if: matrix.target == 'x86_64' || runner.os == 'macOS'
+        shell: bash
+        env:
+          TARGET: ${{ matrix.target }}
         run: |
-          python3 -m pip install --upgrade pip
-          python3 -m pip install cohere/python/cohere-tng/dist/*.whl
-          python3 -c "import cohere_tng; print('import ok', cohere_tng.__file__)"
+          PY=python3
+          if [ "$RUNNER_OS" = macOS ] && [ "$TARGET" = x86_64 ]; then
+            arch -x86_64 /usr/bin/python3 -m venv "$RUNNER_TEMP/venv-x86_64"
+            PY="arch -x86_64 $RUNNER_TEMP/venv-x86_64/bin/python"
+          fi
+          $PY -m pip install --upgrade pip
+          $PY -m pip install cohere/python/cohere-tng/dist/*.whl
+          $PY -c "import platform, cohere_tng; print('import ok', platform.machine(), cohere_tng.__file__)"
       # If OpenSSL were linked dynamically, auditwheel/delocate would have copied
       # libssl and libcrypto in here. Their absence is what proves the wheel is
       # self-contained rather than bound to whatever OpenSSL the host happens to
