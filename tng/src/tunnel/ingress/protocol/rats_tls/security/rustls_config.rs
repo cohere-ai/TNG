@@ -180,4 +180,46 @@ mod tests {
             .unwrap();
         assert!(client.attested_key.is_none());
     }
+
+    #[tokio::test]
+    async fn rats_tls_negotiates_post_quantum_key_exchange() {
+        let server = TlsConfigGenerator::NoRa
+            .get_one_time_rustls_server_config()
+            .await
+            .unwrap();
+        let client = TlsConfigGenerator::NoRa
+            .get_one_time_rustls_client_config()
+            .await
+            .unwrap();
+        #[cfg(feature = "fips")]
+        {
+            assert!(server.config.fips());
+            assert!(client.config.fips());
+        }
+
+        let (client_io, server_io) = tokio::io::duplex(8192);
+        let server = TlsAcceptor::from(Arc::new(server.config)).accept(server_io);
+        let client = TlsConnector::from(Arc::new(client.config))
+            .connect(ServerName::try_from("localhost").unwrap(), client_io);
+        let (client, server) = tokio::join!(client, server);
+        let (client, server) = (client.unwrap(), server.unwrap());
+
+        let expected = Some(rustls::NamedGroup::X25519MLKEM768);
+        assert_eq!(
+            client
+                .get_ref()
+                .1
+                .negotiated_key_exchange_group()
+                .map(|g| g.name()),
+            expected
+        );
+        assert_eq!(
+            server
+                .get_ref()
+                .1
+                .negotiated_key_exchange_group()
+                .map(|g| g.name()),
+            expected
+        );
+    }
 }

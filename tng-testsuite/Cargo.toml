@@ -26,7 +26,7 @@ rand = {workspace = true}
 regex = {workspace = true}
 reqwest = {workspace = true, features = ["stream"]}
 rtnetlink = {workspace = true}
-rustls = {workspace = true, default-features = false, features = ["logging", "std", "tls12", "ring", "brotli"]}
+rustls = {workspace = true, default-features = false, features = ["logging", "std", "tls12", "aws-lc-rs", "prefer-post-quantum", "brotli"]}
 scopeguard = {workspace = true}
 serde_json = {workspace = true}
 thirtyfour = {workspace = true, optional = true}

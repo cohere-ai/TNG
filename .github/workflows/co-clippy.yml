@@ -27,3 +27,8 @@ jobs:
 
       - name: Cargo Clippy
         run: make clippy
+
+      # The release images build with `fips`. The runner image already has the CMake, Go and Perl
+      # that AWS-LC-FIPS needs.
+      - name: Cargo Clippy (FIPS)
+        run: cargo clippy -p tng --all-targets --features fips -- -D warnings
