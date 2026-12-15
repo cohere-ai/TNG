@@ -1221,7 +1221,7 @@ Example:
 TNG supports multiple OHTTP key management strategies. When keys are not provided via external mechanisms, TNG defaults to the **`self_generated` mode**, where each TNG instance independently generates its own HPKE key pair and automatically rotates it.
 
 In this mode, TNG will:
-- Automatically generate two key pairs at startup, one X25519 and one X-Wing (ML-KEM-768 combined with X25519, which stays secure as long as either holds). Both are advertised, X25519 first, and TNG's ingress uses X-Wing when it is offered.
+- Automatically generate two key pairs at startup, one X25519 and one X-Wing (ML-KEM-768 combined with X25519, which stays secure as long as either holds). Both are advertised, X-Wing first. TNG's ingress uses X-Wing when it is offered, and clients that only support X25519, including TNG ingresses up to 1.9.0, use the X25519 key.
 - Periodically generate new keys while retaining old keys for a certain period (to handle delayed requests)
 - Ensure that at least one active key is always available to decrypt client requests
 

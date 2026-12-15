@@ -20,8 +20,8 @@ pub mod file;
 pub mod peer_shared;
 pub mod self_generated;
 
-/// The KEMs that each key rotation creates a key for. X25519 stays first so that clients
-/// which take the first advertised key, including older TNG ingresses, keep working.
+/// The KEMs that each key rotation creates a key for. X25519 stays for clients that don't
+/// support X-Wing, including TNG ingresses up to 1.9.0.
 pub const KEMS: [Kem; 2] = [Kem::X25519Sha256, Kem::XWing];
 
 pub(crate) fn symmetric_suites() -> Vec<ohttp::SymmetricSuite> {
