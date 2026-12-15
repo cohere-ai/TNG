@@ -28,6 +28,44 @@ impl RustlsDummyCert {
     }
 }
 
+/// The crypto provider for RATS-TLS: the installed default, offering only these key exchanges:
+///
+/// - X25519MLKEM768, a post-quantum hybrid (ML-KEM-768 with X25519), first;
+/// - X25519, for peers without it, such as TNG 1.9.0 and earlier.
+///
+/// The browser build has no ML-KEM, so it offers X25519 only.
+fn rats_tls_crypto_provider() -> Result<Arc<rustls::crypto::CryptoProvider>> {
+    let default = rustls::crypto::CryptoProvider::get_default()
+        .context("rustls crypto provider not installed")?;
+    Ok(Arc::new(rustls::crypto::CryptoProvider {
+        kx_groups: vec![
+            #[cfg(unix)]
+            rustls::crypto::aws_lc_rs::kx_group::X25519MLKEM768,
+            rustls::crypto::ring::kx_group::X25519,
+        ],
+        ..(**default).clone()
+    }))
+}
+
+/// A TLS 1.3 client config builder for RATS-TLS. See [`rats_tls_crypto_provider`].
+pub fn rats_tls_client_config_builder(
+) -> Result<rustls::ConfigBuilder<rustls::ClientConfig, rustls::WantsVerifier>> {
+    Ok(
+        rustls::ClientConfig::builder_with_provider(rats_tls_crypto_provider()?)
+            .with_protocol_versions(&[&rustls::version::TLS13])?,
+    )
+}
+
+/// A TLS 1.3 server config builder for RATS-TLS. See [`rats_tls_crypto_provider`].
+#[allow(unused)]
+pub fn rats_tls_server_config_builder(
+) -> Result<rustls::ConfigBuilder<rustls::ServerConfig, rustls::WantsVerifier>> {
+    Ok(
+        rustls::ServerConfig::builder_with_provider(rats_tls_crypto_provider()?)
+            .with_protocol_versions(&[&rustls::version::TLS13])?,
+    )
+}
+
 pub enum TlsConfigGenerator {
     NoRa,
     Verify(Arc<VerifyContextSet>),

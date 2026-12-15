@@ -109,6 +109,8 @@ async-tungstenite = {version = "0.25.1", optional = true, features = ["tokio-run
 axum = {workspace = true, default-features = true, features = ["tokio", "http1", "http2", "ws"]}
 notify = {workspace = true}
 rats-cert = {path = "../rats-cert", default-features = false, features = ["crypto-rustcrypto", "attester-coco", "verifier-coco", "attester-ita", "verifier-ita", "provenance", "verifier-ita-rp-policy"]}
+# For the X25519MLKEM768 key exchange in RATS-TLS. aws-lc is C and doesn't build for the browser.
+rustls = {workspace = true, default-features = false, features = ["aws_lc_rs"]}
 socket2 = {workspace = true}
 tokio = {workspace = true, default-features = true, features = ["rt-multi-thread", "time", "process"]}
 tower-http = {workspace = true, features = ["trace", "set-header", "cors", "compression-br", "compression-gzip", "compression-zstd"]}

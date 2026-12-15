@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
 use crate::tunnel::utils::cert_manager::AttestedKey;
-use crate::tunnel::utils::rustls_config::TlsConfigGenerator;
+use crate::tunnel::utils::rustls_config::{rats_tls_client_config_builder, TlsConfigGenerator};
 use anyhow::Result;
 use rustls::RootCertStore;
 
@@ -11,10 +11,7 @@ impl TlsConfigGenerator {
     pub async fn get_one_time_rustls_client_config(&self) -> Result<OnetimeTlsClientConfig> {
         let mut config = match self {
             TlsConfigGenerator::NoRa => {
-                let mut tls_client_config =
-                    rustls::ClientConfig::builder_with_protocol_versions(&[
-                        &rustls::version::TLS13,
-                    ])
+                let mut tls_client_config = rats_tls_client_config_builder()?
                     .with_root_certificates(RootCertStore::empty())
                     .with_no_client_auth();
 
@@ -29,10 +26,7 @@ impl TlsConfigGenerator {
                 }
             }
             TlsConfigGenerator::Verify(verify_ctx) => {
-                let mut tls_client_config =
-                    rustls::ClientConfig::builder_with_protocol_versions(&[
-                        &rustls::version::TLS13,
-                    ])
+                let mut tls_client_config = rats_tls_client_config_builder()?
                     .with_root_certificates(RootCertStore::empty())
                     .with_no_client_auth();
 
@@ -51,14 +45,11 @@ impl TlsConfigGenerator {
             #[cfg(unix)]
             TlsConfigGenerator::Attest(cert_manager) => {
                 let key = cert_manager.get_latest_cert().await?;
-                let mut tls_client_config =
-                    rustls::ClientConfig::builder_with_protocol_versions(&[
-                        &rustls::version::TLS13,
-                    ])
+                let mut tls_client_config = rats_tls_client_config_builder()?
                     .with_root_certificates(RootCertStore::empty())
-                    .with_client_cert_resolver(Arc::new(
-                        rustls::sign::SingleCertAndKey::from(key.cert.clone()),
-                    ));
+                    .with_client_cert_resolver(Arc::new(rustls::sign::SingleCertAndKey::from(
+                        key.cert.clone(),
+                    )));
                 tls_client_config
                     .dangerous()
                     .set_certificate_verifier(Arc::new(DummyServerCertVerifier::new()?));
@@ -72,14 +63,11 @@ impl TlsConfigGenerator {
             #[cfg(unix)]
             TlsConfigGenerator::AttestAndVerify(cert_manager, verify_ctx) => {
                 let key = cert_manager.get_latest_cert().await?;
-                let mut tls_client_config =
-                    rustls::ClientConfig::builder_with_protocol_versions(&[
-                        &rustls::version::TLS13,
-                    ])
+                let mut tls_client_config = rats_tls_client_config_builder()?
                     .with_root_certificates(RootCertStore::empty())
-                    .with_client_cert_resolver(Arc::new(
-                        rustls::sign::SingleCertAndKey::from(key.cert.clone()),
-                    ));
+                    .with_client_cert_resolver(Arc::new(rustls::sign::SingleCertAndKey::from(
+                        key.cert.clone(),
+                    )));
 
                 let verifier: Arc<TngServerCertVerifier> =
                     Arc::new(TngServerCertVerifier::new(verify_ctx.clone())?);
@@ -162,6 +150,81 @@ mod tests {
         assert_ne!(
             export_from_client(&c1, ctx).unwrap(),
             export_from_client(&c2, ctx).unwrap()
+        );
+    }
+
+    /// Completes a handshake and returns the key exchange group it used.
+    async fn negotiated_group(
+        client_config: rustls::ClientConfig,
+        server_config: rustls::ServerConfig,
+    ) -> rustls::NamedGroup {
+        let (client_io, server_io) = tokio::io::duplex(16384);
+        let server = TlsAcceptor::from(Arc::new(server_config)).accept(server_io);
+        let client = TlsConnector::from(Arc::new(client_config))
+            .connect(ServerName::try_from("localhost").unwrap(), client_io);
+        let (client, server) = tokio::join!(client, server);
+        let (client, server) = (client.unwrap(), server.unwrap());
+        let group = client.get_ref().1.negotiated_key_exchange_group().unwrap();
+        assert_eq!(
+            server
+                .get_ref()
+                .1
+                .negotiated_key_exchange_group()
+                .unwrap()
+                .name(),
+            group.name()
+        );
+        group.name()
+    }
+
+    #[tokio::test]
+    async fn rats_tls_negotiates_post_quantum_key_exchange_and_falls_back_to_x25519() {
+        let new_client = || async {
+            TlsConfigGenerator::NoRa
+                .get_one_time_rustls_client_config()
+                .await
+                .unwrap()
+                .config
+        };
+        let new_server = || async {
+            TlsConfigGenerator::NoRa
+                .get_one_time_rustls_server_config()
+                .await
+                .unwrap()
+                .config
+        };
+        // TNG 1.9.0 and earlier: the default ring provider, which has no ML-KEM.
+        let old_client = || {
+            let mut config =
+                rustls::ClientConfig::builder_with_protocol_versions(&[&rustls::version::TLS13])
+                    .with_root_certificates(RootCertStore::empty())
+                    .with_no_client_auth();
+            config
+                .dangerous()
+                .set_certificate_verifier(Arc::new(DummyServerCertVerifier::new().unwrap()));
+            config.alpn_protocols = vec![b"h2".to_vec()];
+            config
+        };
+        let old_server = || {
+            let mut config =
+                rustls::ServerConfig::builder_with_protocol_versions(&[&rustls::version::TLS13])
+                    .with_no_client_auth()
+                    .with_cert_resolver(RustlsDummyCert::new_rustls_cert().unwrap());
+            config.alpn_protocols = vec![b"h2".to_vec()];
+            config
+        };
+
+        assert_eq!(
+            negotiated_group(new_client().await, new_server().await).await,
+            rustls::NamedGroup::X25519MLKEM768
+        );
+        assert_eq!(
+            negotiated_group(new_client().await, old_server()).await,
+            rustls::NamedGroup::X25519
+        );
+        assert_eq!(
+            negotiated_group(old_client(), new_server().await).await,
+            rustls::NamedGroup::X25519
         );
     }
 
