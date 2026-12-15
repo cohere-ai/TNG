@@ -140,12 +140,12 @@ pub enum KeyArgs {
         rotation_interval: u64,
     },
 
-    /// Load the HPKE private key from a PEM file on disk.
+    /// Load the HPKE keys from a key file on disk, which holds one seed per key.
     ///
     /// Recommended for integration with external secret managers.
     #[serde(rename = "file")]
     File {
-        /// Path to the PKCS#8 encoded X25519 private key file.
+        /// Path to the key file (JSON). See `docs/configuration.md` for its format.
         path: String,
     },
 
