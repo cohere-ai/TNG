@@ -61,6 +61,20 @@ const DEFAULT_KEY_CONFIG_REFRESH_SECOND: u64 = 5 * 60; // 5 minutes
 const DEFAULT_KEY_REFRESH_BEFORE_EXPIRY_SECONDS: u64 = 0;
 const KEY_CONFIG_IDLE_TIMEOUT: Duration = Duration::from_secs(60 * 60);
 
+/// The KEMs this ingress encrypts to, most preferred first: X-Wing, a post-quantum hybrid, then
+/// X25519. The server's list order doesn't matter.
+const KEM_PREFERENCE: [ohttp::hpke::Kem; 2] =
+    [ohttp::hpke::Kem::XWing, ohttp::hpke::Kem::X25519Sha256];
+
+/// Picks the server key config to encrypt to: the first KEM in [`KEM_PREFERENCE`] that the
+/// server offers, or else the server's first config.
+fn select_key_config(key_configs: &[ohttp::KeyConfig]) -> Option<&ohttp::KeyConfig> {
+    KEM_PREFERENCE
+        .iter()
+        .find_map(|kem| key_configs.iter().find(|config| config.kem() == *kem))
+        .or_else(|| key_configs.first())
+}
+
 pub struct OHttpClient {
     inner: Arc<OHttpClientInner>,
     key_store_value: MaybeCached<KeyStoreValue, TngError>,
@@ -343,11 +357,7 @@ impl OHttpClientInner {
         let bhttp_encoder = BhttpEncoder::from_request(request);
 
         // Encrypt to get the ohttp message
-        // Prefer the post-quantum hybrid KEM when the server offers it.
-        let mut key_config = server_key_config_list
-            .iter()
-            .find(|key_config| key_config.kem() == ohttp::hpke::Kem::XWing)
-            .or_else(|| server_key_config_list.first())
+        let mut key_config = select_key_config(server_key_config_list)
             .context("No key config found")
             .map_err(TngError::ClientSelectHpkeConfigurationFailed)?
             .clone();
@@ -577,6 +587,41 @@ fn adjust_expire_for_early_refresh(expire: Expire, refresh_before_expiry: Durati
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn select_key_config_follows_kem_preference_not_list_order() {
+        use ohttp::hpke::{Aead, Kdf, Kem};
+        let config = |key_id, kem| {
+            ohttp::KeyConfig::new(
+                key_id,
+                kem,
+                vec![ohttp::SymmetricSuite::new(
+                    Kdf::HkdfSha256,
+                    Aead::ChaCha20Poly1305,
+                )],
+            )
+            .unwrap()
+        };
+        let x25519 = config(0, Kem::X25519Sha256);
+        let x_wing = config(1, Kem::XWing);
+        let p256 = config(2, Kem::P256Sha256);
+
+        for list in [
+            vec![x25519.clone(), x_wing.clone()],
+            vec![x_wing.clone(), x25519.clone()],
+        ] {
+            assert_eq!(select_key_config(&list).unwrap().kem(), Kem::XWing);
+        }
+        assert_eq!(
+            select_key_config(&[p256.clone(), x25519.clone()])
+                .unwrap()
+                .kem(),
+            Kem::X25519Sha256
+        );
+        // A KEM outside the preference list is still used if it is all the server offers.
+        assert_eq!(select_key_config(&[p256]).unwrap().kem(), Kem::P256Sha256);
+        assert!(select_key_config(&[]).is_none());
+    }
 
     #[test]
     fn test_adjust_expire_no_expire_unchanged() {
