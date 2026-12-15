@@ -187,6 +187,12 @@ rev = "d487809188c3c92e397bc92e2cb2a85eb982c980"
 [patch.crates-io.intel-tee-quote-verification-sys]
 path = "deps/intel-tee-quote-verification-sys/generated"
 
+# Trustee takes the safe wrapper over that crate from Intel's git repository at DCAP_1.27,
+# and Cargo clones git dependencies with every submodule (boringssl, krb5, ...), which costs
+# minutes per CI job. crates.io 0.4.0 is published from that same commit (ecdb68e).
+[patch."https://github.com/intel/confidential-computing.tee.dcap".intel-tee-quote-verification-rs]
+version = "=0.4.0"
+
 # The native build uses stock reqwest and hyper-util. The inclavare reqwest fork adds
 # set_mark() (see the netfilter note in tng/src/config/ingress.rs) plus wasm stream
 # support; only the latter is still needed, so the fork is patched in by the tng-wasm
