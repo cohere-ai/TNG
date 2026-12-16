@@ -107,12 +107,15 @@ impl Drop for KeyFileEntry {
 enum KeyFileKem {
     #[serde(rename = "x25519_sha256")]
     X25519Sha256,
+    #[serde(rename = "x_wing")]
+    XWing,
 }
 
 impl From<KeyFileKem> for Kem {
     fn from(kem: KeyFileKem) -> Self {
         match kem {
             KeyFileKem::X25519Sha256 => Kem::X25519Sha256,
+            KeyFileKem::XWing => Kem::XWing,
         }
     }
 }
