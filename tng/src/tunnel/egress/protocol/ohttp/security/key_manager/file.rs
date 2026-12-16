@@ -406,6 +406,10 @@ mod tests {
                 key_file(&[("x25519_sha256", SEED_2), ("x25519_sha256", SEED_2)]),
             ),
             ("short seed", key_file(&[("x25519_sha256", short)])),
+            (
+                "all-zero seed",
+                key_file(&[("x25519_sha256", "0".repeat(64).as_str())]),
+            ),
             ("unknown KEM", key_file(&[("p256", SEED_2)])),
             (
                 "not JSON",
