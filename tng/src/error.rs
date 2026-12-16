@@ -118,6 +118,9 @@ pub enum TngError {
     #[error("Not a valid OHTTP request")]
     InvalidOHttpRequest(#[source] anyhow::Error),
 
+    #[error("The OHTTP request doesn't match or decrypt under the server's key")]
+    OHttpRequestUndecryptable(#[source] anyhow::Error),
+
     #[error("Not a valid OHTTP response")]
     InvalidOHttpResponse(#[source] anyhow::Error),
 
@@ -310,6 +313,7 @@ impl IntoResponse for TngError {
             // The client should request new KeyConfig from server when got UNPROCESSABLE_ENTITY from server.
             TngError::ServerKeyConfigNotFound { .. } => StatusCode::UNPROCESSABLE_ENTITY,
             TngError::NoActiveKey => StatusCode::UNPROCESSABLE_ENTITY,
+            TngError::OHttpRequestUndecryptable(..) => StatusCode::UNPROCESSABLE_ENTITY,
             TngError::ShouldRequestNewKeyConfigFromServerError { .. } => {
                 StatusCode::INTERNAL_SERVER_ERROR
             }
