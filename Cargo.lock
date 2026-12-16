@@ -6019,7 +6019,7 @@ dependencies = [
 
 [[package]]
 name = "rats-cert"
-version = "1.9.0"
+version = "1.10.0"
 dependencies = [
  "anyhow",
  "as-any",
@@ -8161,7 +8161,7 @@ dependencies = [
 
 [[package]]
 name = "tng"
-version = "1.9.0"
+version = "1.10.0"
 dependencies = [
  "again",
  "anyhow",
@@ -8262,7 +8262,7 @@ dependencies = [
 
 [[package]]
 name = "tng-python"
-version = "1.9.0"
+version = "1.10.0"
 dependencies = [
  "anyhow",
  "axum",
@@ -8285,7 +8285,7 @@ dependencies = [
 
 [[package]]
 name = "tng-testsuite"
-version = "1.9.0"
+version = "1.10.0"
 dependencies = [
  "again",
  "anyhow",
