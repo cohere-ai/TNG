@@ -58,7 +58,7 @@ either = "1.15.0"
 fast-socks5 = "1.0.0"
 flatten-json-object = "0.6.1"
 futures = "0.3.31"
-getrandom = "0.3"
+getrandom = "0.4"
 gloo = {version = "0.11.0"}
 h2 = {version = "0.4.10", features = ["stream"]}
 hex = "0.4.3"
