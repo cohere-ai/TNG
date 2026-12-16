@@ -51,11 +51,21 @@ pub fn new_ml_dsa_cert(common_name: &str) -> Result<(rustls::sign::CertifiedKey,
 /// algorithms, so peers without them, such as TNG 1.10.0 and earlier, can't connect:
 ///
 /// - the X25519MLKEM768 key exchange, a hybrid of ML-KEM-768 and X25519;
-/// - [`RATS_TLS_SIGNATURE_ALGS`] for peer signatures.
+/// - [`RATS_TLS_SIGNATURE_ALGS`] for peer signatures;
+/// - TLS 1.3 ciphers with 256-bit keys: AES-256-GCM, and ChaCha20-Poly1305 outside FIPS builds.
 fn rats_tls_crypto_provider() -> Result<Arc<rustls::crypto::CryptoProvider>> {
     let default = rustls::crypto::CryptoProvider::get_default()
         .context("rustls crypto provider not installed")?;
     Ok(Arc::new(rustls::crypto::CryptoProvider {
+        cipher_suites: default
+            .cipher_suites
+            .iter()
+            .copied()
+            .filter(|suite| {
+                suite.tls13().is_some()
+                    && suite.suite() != rustls::CipherSuite::TLS13_AES_128_GCM_SHA256
+            })
+            .collect(),
         kx_groups: vec![rustls::crypto::aws_lc_rs::kx_group::X25519MLKEM768],
         signature_verification_algorithms: RATS_TLS_SIGNATURE_ALGS,
         ..(**default).clone()

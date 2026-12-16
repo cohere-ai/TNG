@@ -153,7 +153,8 @@ mod tests {
         );
     }
 
-    /// Runs a handshake. On success, returns the key exchange group both ends used.
+    /// Runs a handshake. On success, checks that it didn't use AES-128-GCM and returns the key
+    /// exchange group both ends used.
     async fn handshake_with(
         client_config: rustls::ClientConfig,
         server_config: rustls::ServerConfig,
@@ -167,6 +168,10 @@ mod tests {
         assert_eq!(
             client.get_ref().1.handshake_kind(),
             Some(rustls::HandshakeKind::Full)
+        );
+        assert_ne!(
+            client.get_ref().1.negotiated_cipher_suite()?.suite(),
+            rustls::CipherSuite::TLS13_AES_128_GCM_SHA256
         );
         let group = client.get_ref().1.negotiated_key_exchange_group()?.name();
         assert_eq!(
@@ -192,6 +197,17 @@ mod tests {
                 .unwrap()
                 .config
         };
+        let aes_128 = |suites: &[rustls::SupportedCipherSuite]| {
+            suites
+                .iter()
+                .any(|s| s.suite() == rustls::CipherSuite::TLS13_AES_128_GCM_SHA256)
+        };
+        assert!(!aes_128(
+            &new_client().await.crypto_provider().cipher_suites
+        ));
+        assert!(!aes_128(
+            &new_server().await.crypto_provider().cipher_suites
+        ));
         #[cfg(feature = "fips")]
         {
             assert!(new_client().await.fips());
