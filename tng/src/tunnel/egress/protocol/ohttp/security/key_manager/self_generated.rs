@@ -226,13 +226,12 @@ impl RandomKeyManagerInner {
             }
             for key_info in new_keys {
                 tracing::info!(?key_info, "New OHTTP key generated");
-                let public_key_data = key_info.key_config.public_key_data()?;
                 self.callback_manager
                     .trigger(&KeyChangeEvent::Created {
                         key_info: Cow::Borrowed(&key_info),
                     })
                     .await;
-                keys.insert(public_key_data, key_info);
+                keys.insert(key_info.key_config.public_key_data()?, key_info);
             }
         }
 

@@ -5,17 +5,16 @@
 // Licensed under MIT OR Apache-2.0; used here under the Apache License 2.0.
 //
 // Modified by Cohere:
-// - The `Error` type and the varint writer are new; upstream used bhttp's own.
+// - The `Error` type and the varint writer are new; the original code used bhttp's own.
 //
-// Code that Cohere added or changed in behavior is marked with "Cohere:" comments. In them,
-// "upstream" means the inclavare-containers code linked above.
+// Code that Cohere added or changed in behavior is marked with "Cohere:" comments.
 
 //! Streaming conversion between `http` crate types and Binary HTTP (RFC 9292).
 
 pub mod decode;
 pub mod encode;
 
-// Cohere: added. Upstream lived inside bhttp and used bhttp's error type.
+// Cohere: added. The original code lived inside bhttp and used bhttp's error type.
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
     #[error(transparent)]
@@ -38,8 +37,8 @@ pub enum Error {
 
 pub type Res<T> = Result<T, Error>;
 
-// Cohere: added. Upstream lived inside bhttp and used its varint writer, which is private to
-// bhttp.
+// Cohere: added. The original code lived inside bhttp and used its varint writer, which is
+// private to bhttp.
 /// Writes a QUIC variable-length integer (RFC 9000, Section 16), the integer
 /// encoding RFC 9292 uses.
 fn write_varint(v: u64, w: &mut Vec<u8>) {
