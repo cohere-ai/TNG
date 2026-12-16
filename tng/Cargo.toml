@@ -113,7 +113,7 @@ rats-cert = {path = "../rats-cert", default-features = false, features = ["crypt
 # browser, so wasm uses ring.
 rustls = {workspace = true, default-features = false, features = ["aws_lc_rs"]}
 # ML-DSA certificates for RATS-TLS.
-rcgen = {version = "0.14.12", default-features = false, features = ["aws_lc_rs"]}
+rcgen = {workspace = true, features = ["aws_lc_rs"]}
 rustls-webpki = {workspace = true, features = ["aws-lc-rs"]}
 socket2 = {workspace = true}
 tokio = {workspace = true, default-features = true, features = ["rt-multi-thread", "time", "process"]}
