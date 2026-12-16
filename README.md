@@ -113,7 +113,7 @@ docker build -f cohere/docker/Dockerfile --target tng -t tng:latest .
 
 ### Building TNG from Source
 
-Building requires the Rust toolchain pinned in [rust-toolchain.toml](rust-toolchain.toml) and the Protocol Buffers compiler (`protoc`):
+Building requires the Rust toolchain pinned in [rust-toolchain.toml](rust-toolchain.toml), the Protocol Buffers compiler (`protoc`), and CMake, Go and Perl, which build the AWS-LC-FIPS module that TLS runs through:
 
 ```sh
 make bin-build   # RUSTFLAGS="--cfg tokio_unstable" cargo build --release

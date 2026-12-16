@@ -111,9 +111,12 @@ notify = {workspace = true}
 rats-cert = {path = "../rats-cert", default-features = false, features = ["crypto-rustcrypto", "attester-coco", "verifier-coco", "attester-ita", "verifier-ita", "provenance", "verifier-ita-rp-policy"]}
 # Native builds use the aws-lc-rs provider (see `main.rs`); aws-lc is C and doesn't build for the
 # browser, so wasm uses ring.
-rustls = {workspace = true, default-features = false, features = ["aws_lc_rs"]}
+# `fips` runs native TLS through the AWS-LC-FIPS module, which allows only FIPS-approved
+# algorithms, so TLS loses ChaCha20-Poly1305 and plain X25519. Building it needs CMake, Go and
+# Perl.
+rustls = {workspace = true, default-features = false, features = ["aws_lc_rs", "fips"]}
 # ML-DSA certificates for RATS-TLS.
-rcgen = {version = "0.14.12", default-features = false, features = ["aws_lc_rs"]}
+rcgen = {version = "0.14.12", default-features = false, features = ["aws_lc_rs", "fips"]}
 rustls-webpki = {workspace = true, features = ["aws-lc-rs"]}
 socket2 = {workspace = true}
 tokio = {workspace = true, default-features = true, features = ["rt-multi-thread", "time", "process"]}

@@ -52,7 +52,7 @@ pub fn new_ml_dsa_cert(common_name: &str) -> Result<(rustls::sign::CertifiedKey,
 ///
 /// - the X25519MLKEM768 key exchange, a hybrid of ML-KEM-768 and X25519;
 /// - [`RATS_TLS_SIGNATURE_ALGS`] for peer signatures;
-/// - TLS 1.3 ciphers without AES-128-GCM: AES-256-GCM and ChaCha20-Poly1305.
+/// - the AES-256-GCM cipher. The FIPS module has no ChaCha20-Poly1305.
 fn rats_tls_crypto_provider() -> Result<Arc<rustls::crypto::CryptoProvider>> {
     let default = rustls::crypto::CryptoProvider::get_default()
         .context("rustls crypto provider not installed")?;

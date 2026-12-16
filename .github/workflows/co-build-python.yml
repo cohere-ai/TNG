@@ -61,6 +61,23 @@ jobs:
             fi
             perl -MIPC::Cmd -e 'print "IPC::Cmd ok\n"'
 
+            # TLS runs through the AWS-LC-FIPS module, whose build needs CMake and Go. Go
+            # runs on the build host, which is x86_64 for the aarch64 cross images too.
+            command -v cmake >/dev/null 2>&1 || python3 -m pip install cmake
+            cmake --version
+            if [ "$(uname -m)" = "aarch64" ]; then
+              GO_ARCH="arm64"
+              GO_SHA256="6646f0fca41f88090aef3ebbfc2b93a80b33c329f16f8a140302809eea0ebbdb"
+            else
+              GO_ARCH="amd64"
+              GO_SHA256="174b28eaedab04ef98bf14ee72d24122d14f66fcde618c76028b61d9f88fff91"
+            fi
+            curl -Lo /tmp/go.tar.gz "https://go.dev/dl/go1.27.5.linux-${GO_ARCH}.tar.gz"
+            echo "${GO_SHA256}  /tmp/go.tar.gz" | sha256sum -c -
+            tar -C /usr/local -xzf /tmp/go.tar.gz
+            export PATH="$PATH:/usr/local/go/bin"
+            go version
+
             ARCH=$(uname -m)
             if [ "$ARCH" = "aarch64" ]; then
               PROTOC_ARCH="linux-aarch_64"
@@ -74,6 +91,24 @@ jobs:
             python3 -c "import zipfile; zipfile.ZipFile('/tmp/protoc.zip').extractall('/usr/local')"
             chmod +x /usr/local/bin/protoc
             protoc --version
+      # On macOS the AWS-LC-FIPS module only builds as a shared library, and the extension
+      # module refers to it by an @rpath name that only resolves on the build machine. delocate
+      # copies the library into the wheel and points the extension at the copy.
+      - name: Bundle the AWS-LC-FIPS library into the macOS wheel
+        if: runner.os == 'macOS'
+        shell: bash
+        env:
+          TARGET: ${{ matrix.target }}
+        run: |
+          ARCH=$([ "$TARGET" = aarch64 ] && echo arm64 || echo x86_64)
+          LIB_DIR=""
+          for lib in $(find target -name 'libaws_lc_fips_*crypto.dylib' -path '*/aws-lc-fips-sys-*/*'); do
+            if lipo -archs "$lib" | grep -qw "$ARCH"; then LIB_DIR=$(dirname "$lib"); break; fi
+          done
+          [ -n "$LIB_DIR" ] || { echo "::error::no $ARCH AWS-LC-FIPS library under target/"; exit 1; }
+          python3 -m pip install delocate
+          DYLD_LIBRARY_PATH="$LIB_DIR" delocate-wheel -v --require-archs "$ARCH" cohere/python/cohere-tng/dist/*.whl
+          delocate-listdeps --all cohere/python/cohere-tng/dist/*.whl
       # Validate package metadata and README will render correctly on PyPI
       - run: pip install twine && twine check cohere/python/cohere-tng/dist/*.whl
       # A wheel that builds but cannot be loaded is the failure mode static
@@ -97,7 +132,8 @@ jobs:
           $PY -m pip install cohere/python/cohere-tng/dist/*.whl
           $PY -c "import platform, cohere_tng; print('import ok', platform.machine(), cohere_tng.__file__)"
       # If OpenSSL were linked dynamically, auditwheel/delocate would have copied
-      # libssl and libcrypto in here. Their absence is what proves the wheel is
+      # libssl and libcrypto in here. (On macOS the wheel does carry AWS-LC-FIPS's own
+      # library, libaws_lc_fips_*_crypto.dylib, which this check doesn't match.) Their absence is what proves the wheel is
       # self-contained rather than bound to whatever OpenSSL the host happens to
       # ship -- the whole point of building the verifiers with `openssl/vendored`.
       - name: Assert no OpenSSL library was bundled

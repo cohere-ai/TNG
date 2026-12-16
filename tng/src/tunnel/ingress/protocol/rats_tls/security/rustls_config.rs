@@ -208,6 +208,8 @@ mod tests {
         assert!(!aes_128(
             &new_server().await.crypto_provider().cipher_suites
         ));
+        assert!(new_client().await.fips());
+        assert!(new_server().await.fips());
         // The configs TNG 1.10.0 and earlier build: the ring provider, whose key exchanges are
         // X25519, P-256 and P-384, and a P-256 certificate.
         let old_provider = || Arc::new(rustls::crypto::ring::default_provider());
