@@ -97,6 +97,10 @@ fn key_config_from_pb(
         .with_context(|| format!("kem value {} out of range for u16", value.kem))?;
     let kem = ohttp::hpke::Kem::try_from(kem_value)
         .with_context(|| anyhow!("unsupported KEM algorithm ID: {}", kem_value))?;
+    // A peer only shares keys for the KEMs every node creates keys for.
+    if !key_manager::KEMS.contains(&kem) {
+        bail!("the peer's key uses {kem:?}, which isn't accepted");
+    }
 
     let mut symmetric: Vec<ohttp::SymmetricSuite> = value
         .symmetric
@@ -197,5 +201,13 @@ mod tests {
         assert_eq!(aeads, [Aead::ChaCha20Poly1305, Aead::Aes256Gcm]);
 
         assert!(key_config_from_pb(peer_key(&[Aead::Aes128Gcm])).is_err());
+    }
+
+    #[test]
+    fn peer_keys_must_use_an_accepted_kem() {
+        let mut key = peer_key(&[ohttp::hpke::Aead::ChaCha20Poly1305]);
+        key.kem = u16::from(ohttp::hpke::Kem::P256Sha256).into();
+        let error = key_config_from_pb(key).unwrap_err();
+        assert!(format!("{error:#}").contains("isn't accepted"), "{error:#}");
     }
 }
