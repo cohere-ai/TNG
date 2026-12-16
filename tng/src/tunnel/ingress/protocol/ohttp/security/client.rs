@@ -76,16 +76,14 @@ fn is_usable(config: &ohttp::KeyConfig) -> bool {
 }
 
 /// Picks the server key config to encrypt to: the first KEM in [`KEM_PREFERENCE`] that the
-/// server offers, or else the server's first config. Configs that fail [`is_usable`] are skipped.
+/// server offers. Configs that fail [`is_usable`] are skipped, and so are KEMs outside the list,
+/// which TNG egresses never offer.
 fn select_key_config(key_configs: &[ohttp::KeyConfig]) -> Option<&ohttp::KeyConfig> {
-    KEM_PREFERENCE
-        .iter()
-        .find_map(|kem| {
-            key_configs
-                .iter()
-                .find(|config| config.kem() == *kem && is_usable(config))
-        })
-        .or_else(|| key_configs.iter().find(|config| is_usable(config)))
+    KEM_PREFERENCE.iter().find_map(|kem| {
+        key_configs
+            .iter()
+            .find(|config| config.kem() == *kem && is_usable(config))
+    })
 }
 
 pub struct OHttpClient {
@@ -643,8 +641,8 @@ mod tests {
                 .kem(),
             Kem::X25519Sha256
         );
-        // A KEM outside the preference list is still used if it is all the server offers.
-        assert_eq!(select_key_config(&[p256]).unwrap().kem(), Kem::P256Sha256);
+        // A KEM outside the preference list is never used.
+        assert!(select_key_config(&[p256]).is_none());
         assert!(select_key_config(&[]).is_none());
     }
 
