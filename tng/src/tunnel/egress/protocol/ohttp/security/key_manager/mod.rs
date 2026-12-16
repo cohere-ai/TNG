@@ -45,8 +45,9 @@ impl KeySeed {
 
     fn generate() -> Result<Self, TngError> {
         let mut seed = Arc::new(Zeroizing::new([0u8; Self::LEN]));
-        let bytes = Arc::get_mut(&mut seed).expect("new Arc is unique");
-        getrandom::fill(bytes.as_mut()).map_err(|e| TngError::GenerateKeyFailed(anyhow!("{e}")))?;
+        // The Arc is new, so `make_mut` writes in place rather than cloning.
+        getrandom::fill(Arc::make_mut(&mut seed).as_mut())
+            .map_err(|e| TngError::GenerateKeyFailed(anyhow!("{e}")))?;
         Ok(Self(seed))
     }
 
@@ -58,9 +59,7 @@ impl KeySeed {
             bail!("key seed is all zeros");
         }
         let mut seed = Arc::new(Zeroizing::new([0u8; Self::LEN]));
-        Arc::get_mut(&mut seed)
-            .expect("new Arc is unique")
-            .copy_from_slice(bytes);
+        Arc::make_mut(&mut seed).copy_from_slice(bytes);
         Ok(Self(seed))
     }
 
