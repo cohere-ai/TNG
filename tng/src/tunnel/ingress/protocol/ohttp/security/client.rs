@@ -66,13 +66,13 @@ const KEY_CONFIG_IDLE_TIMEOUT: Duration = Duration::from_secs(60 * 60);
 const KEM_PREFERENCE: [ohttp::hpke::Kem; 2] =
     [ohttp::hpke::Kem::XWing, ohttp::hpke::Kem::X25519Sha256];
 
-/// Whether this ingress encrypts to `config`. The OHTTP client always uses a config's first
-/// symmetric suite, and AES-128-GCM isn't accepted.
+/// Whether this ingress encrypts to `config`: its first symmetric suite, which the OHTTP client
+/// always seals with, must use one of [`AEADS`](crate::tunnel::ohttp::AEADS).
 fn is_usable(config: &ohttp::KeyConfig) -> bool {
     config
         .symmetric()
         .first()
-        .is_some_and(|suite| suite.aead() != ohttp::hpke::Aead::Aes128Gcm)
+        .is_some_and(|suite| crate::tunnel::ohttp::AEADS.contains(&suite.aead()))
 }
 
 /// Picks the server key config to encrypt to: the first KEM in [`KEM_PREFERENCE`] that the
@@ -612,61 +612,26 @@ mod tests {
     use super::*;
 
     #[test]
-    fn select_key_config_follows_kem_preference_not_list_order() {
+    fn select_key_config_follows_kem_preference_and_skips_unaccepted_aeads() {
         use ohttp::hpke::{Aead, Kdf, Kem};
-        let config = |key_id, kem| {
-            ohttp::KeyConfig::new(
-                key_id,
-                kem,
-                vec![ohttp::SymmetricSuite::new(
-                    Kdf::HkdfSha256,
-                    Aead::ChaCha20Poly1305,
-                )],
-            )
-            .unwrap()
+        let config = |key_id, kem, aead| {
+            let suite = ohttp::SymmetricSuite::new(Kdf::HkdfSha256, aead);
+            ohttp::KeyConfig::new(key_id, kem, vec![suite]).unwrap()
         };
-        let x25519 = config(0, Kem::X25519Sha256);
-        let x_wing = config(1, Kem::XWing);
-        let p256 = config(2, Kem::P256Sha256);
+        let selected = |list: &[ohttp::KeyConfig]| select_key_config(list).map(|c| c.key_id());
+        let x25519 = config(0, Kem::X25519Sha256, Aead::ChaCha20Poly1305);
+        let x_wing = config(1, Kem::XWing, Aead::Aes256Gcm);
+        let p256 = config(2, Kem::P256Sha256, Aead::ChaCha20Poly1305);
+        let x_wing_aes_128 = config(3, Kem::XWing, Aead::Aes128Gcm);
 
-        for list in [
-            vec![x25519.clone(), x_wing.clone()],
-            vec![x_wing.clone(), x25519.clone()],
-        ] {
-            assert_eq!(select_key_config(&list).unwrap().kem(), Kem::XWing);
-        }
-        assert_eq!(
-            select_key_config(&[p256.clone(), x25519.clone()])
-                .unwrap()
-                .kem(),
-            Kem::X25519Sha256
-        );
+        assert_eq!(selected(&[x25519.clone(), x_wing.clone()]), Some(1));
+        assert_eq!(selected(&[x_wing, x25519.clone()]), Some(1));
+        assert_eq!(selected(&[p256.clone(), x25519.clone()]), Some(0));
+        assert_eq!(selected(&[x_wing_aes_128.clone(), x25519]), Some(0));
         // A KEM outside the preference list is never used.
-        assert!(select_key_config(&[p256]).is_none());
-        assert!(select_key_config(&[]).is_none());
-    }
-
-    #[test]
-    fn select_key_config_skips_configs_that_would_use_aes_128_gcm() {
-        use ohttp::hpke::{Aead, Kdf, Kem};
-        let config = |key_id, kem, aeads: &[Aead]| {
-            let suites = aeads
-                .iter()
-                .map(|&aead| ohttp::SymmetricSuite::new(Kdf::HkdfSha256, aead))
-                .collect();
-            ohttp::KeyConfig::new(key_id, kem, suites).unwrap()
-        };
-        let x_wing_aes_128 = config(0, Kem::XWing, &[Aead::Aes128Gcm, Aead::Aes256Gcm]);
-        let x25519 = config(1, Kem::X25519Sha256, &[Aead::ChaCha20Poly1305]);
-        let x25519_aes_128 = config(2, Kem::X25519Sha256, &[Aead::Aes128Gcm]);
-
-        assert_eq!(
-            select_key_config(&[x_wing_aes_128.clone(), x25519])
-                .unwrap()
-                .key_id(),
-            1
-        );
-        assert!(select_key_config(&[x_wing_aes_128, x25519_aes_128]).is_none());
+        assert_eq!(selected(&[p256]), None);
+        assert_eq!(selected(&[x_wing_aes_128]), None);
+        assert_eq!(selected(&[]), None);
     }
 
     #[test]

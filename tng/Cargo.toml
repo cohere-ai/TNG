@@ -72,7 +72,7 @@ rand = {workspace = true}
 rand_chacha = {workspace = true}
 regex = {workspace = true}
 reqwest = {workspace = true, features = ["stream"]}
-rustls = {workspace = true, default-features = false, features = ["logging", "std", "tls12", "ring", "brotli"]}
+rustls = {workspace = true, default-features = false, features = ["logging", "std", "tls12", "brotli"]}
 rustls-pemfile = {workspace = true}
 scopeguard = {workspace = true}
 serde = {workspace = true, features = ["rc"]}
@@ -90,7 +90,7 @@ tempfile = {workspace = true}
 thiserror = {workspace = true}
 time = {workspace = true}
 tokio-graceful = {workspace = true}
-tokio-rustls = {workspace = true, default-features = false, features = ["logging", "tls12", "ring"]}
+tokio-rustls = {workspace = true, default-features = false, features = ["logging", "tls12"]}
 tokio-util = {workspace = true, features = ["compat"]}
 tonic = {workspace = true, optional = true}
 tower = {workspace = true, features = ["util"]}
@@ -110,8 +110,10 @@ axum = {workspace = true, default-features = true, features = ["tokio", "http1",
 notify = {workspace = true}
 rats-cert = {path = "../rats-cert", default-features = false, features = ["crypto-rustcrypto", "attester-coco", "verifier-coco", "attester-ita", "verifier-ita", "provenance", "verifier-ita-rp-policy"]}
 # Native builds use the aws-lc-rs provider (see `main.rs`); aws-lc is C and doesn't build for the
-# browser, so wasm uses ring.
-rustls = {workspace = true, default-features = false, features = ["aws_lc_rs"]}
+# browser, so wasm uses ring. `prefer-post-quantum` puts X25519MLKEM768 first among the default
+# key exchanges, so outbound HTTPS, such as to attestation services, is post-quantum where the
+# server supports it. RATS-TLS sets its own list.
+rustls = {workspace = true, default-features = false, features = ["aws_lc_rs", "prefer-post-quantum"]}
 # ML-DSA certificates for RATS-TLS.
 rcgen = {workspace = true, features = ["aws_lc_rs"]}
 rustls-webpki = {workspace = true, features = ["aws-lc-rs"]}
@@ -124,6 +126,7 @@ ws_stream_tungstenite = {workspace = true}
 axum = {workspace = true, default-features = false, features = ["json"]}# to disable mio
 rats-cert = {path = "../rats-cert", default-features = false, features = ["crypto-rustcrypto", "verifier-coco", "verifier-ita"]}
 ring = {workspace = true, features = ["wasm32_unknown_unknown_js"]}
+rustls = {workspace = true, default-features = false, features = ["ring"]}
 rustls-pki-types = {version = "*", features = ["web"]}
 serde-wasm-bindgen = {workspace = true}
 tokio = {workspace = true, default-features = false}

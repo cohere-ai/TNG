@@ -2,7 +2,7 @@ pub mod pb {
     include!(concat!(env!("OUT_DIR"), "/tng.ohttp.key_update.rs"));
 }
 
-use anyhow::{anyhow, bail, Context};
+use anyhow::{anyhow, Context};
 use prost_types::Timestamp;
 use std::time::SystemTime;
 use zeroize::Zeroizing;
@@ -102,18 +102,12 @@ fn key_config_from_pb(
         bail!("the peer's key uses {kem:?}, which isn't accepted");
     }
 
-    let mut symmetric: Vec<ohttp::SymmetricSuite> = value
+    let symmetric = value
         .symmetric
         .into_iter()
         .map(|s| s.try_into())
         .collect::<Result<Vec<_>, _>>()
         .context("failed to parse symmetric suites")?;
-    // AES-128-GCM isn't offered. Peers that predate X-Wing still list it, so drop it rather than
-    // reject their keys.
-    symmetric.retain(|suite| suite.aead() != ohttp::hpke::Aead::Aes128Gcm);
-    if symmetric.is_empty() {
-        bail!("the peer's key offers no accepted symmetric suite");
-    }
 
     let key_config = seed
         .derive_key_config(key_id, kem, symmetric)
@@ -186,21 +180,6 @@ mod tests {
                 .collect(),
             seed: vec![7; key_manager::KeySeed::LEN],
         }
-    }
-
-    #[test]
-    fn peer_keys_drop_aes_128_gcm() {
-        use ohttp::hpke::Aead;
-        let (config, _) = key_config_from_pb(peer_key(&[
-            Aead::ChaCha20Poly1305,
-            Aead::Aes256Gcm,
-            Aead::Aes128Gcm,
-        ]))
-        .unwrap();
-        let aeads: Vec<_> = config.symmetric().iter().map(|s| s.aead()).collect();
-        assert_eq!(aeads, [Aead::ChaCha20Poly1305, Aead::Aes256Gcm]);
-
-        assert!(key_config_from_pb(peer_key(&[Aead::Aes128Gcm])).is_err());
     }
 
     #[test]
