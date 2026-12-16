@@ -154,6 +154,15 @@ impl FileBasedKeyManager {
     /// - `TngError::WatchFileFailed` if the file watcher cannot be initialized.
     ///
     pub async fn new(runtime: TokioRuntime, path: PathBuf) -> Result<Self, TngError> {
+        Self::with_grace(runtime, path, REPLACED_KEY_GRACE).await
+    }
+
+    /// [`Self::new`], with replaced keys decrypting for `grace`.
+    async fn with_grace(
+        runtime: TokioRuntime,
+        path: PathBuf,
+        grace: Duration,
+    ) -> Result<Self, TngError> {
         let keys = Self::load_keys(&path).await?;
 
         let inner = Arc::new(FileBasedKeyManagerInner {
@@ -169,62 +178,26 @@ impl FileBasedKeyManager {
             .map_err(|e| TngError::WatchFileFailed(path.clone(), e))?;
 
         let watch_task = runtime.spawn_supervised_task_current_span(async move {
-            while let Some(result) = file_watcher.recv().await {
-                match result {
-                    Ok(()) => {
-                        tracing::info!(?path, "Key file changed, attempting to reload OHTTP keys");
-
-                        match Self::load_keys(&path).await {
-                            Ok(new_keys) => {
-                                let old_keys = {
-                                    let mut write = inner_clone.keys.write().await;
-                                    let old = std::mem::replace(&mut *write, new_keys.clone());
-                                    *inner_clone.replaced.write().await = old
-                                        .iter()
-                                        .cloned()
-                                        .map(|(public_key_data, mut key_info)| {
-                                            key_info.expire_at =
-                                                SystemTime::now() + REPLACED_KEY_GRACE;
-                                            (public_key_data, key_info)
-                                        })
-                                        .collect();
-                                    old
-                                };
-
-                                // Trigger creation events for the new keys
-                                for (_, key_info) in &new_keys {
-                                    inner_clone
-                                        .callback_manager
-                                        .trigger(&KeyChangeEvent::Created {
-                                            key_info: Cow::Borrowed(key_info),
-                                        })
-                                        .await;
-                                }
-
-                                // Trigger removal events for the old keys
-                                for (_, key_info) in &old_keys {
-                                    inner_clone
-                                        .callback_manager
-                                        .trigger(&KeyChangeEvent::Removed {
-                                            key_info: Cow::Borrowed(key_info),
-                                        })
-                                        .await;
-                                }
-
-                                tracing::info!(?path, "Successfully reloaded OHTTP keys from file");
-                            }
-                            Err(error) => {
-                                tracing::error!(
-                                    ?path,
-                                    ?error,
-                                    "Failed to reload OHTTP keys from file, keeping the current keys"
-                                );
-                            }
+            loop {
+                let next_expiry = inner_clone.next_replaced_expiry().await;
+                let prune = async {
+                    match next_expiry {
+                        Some(at) => {
+                            let wait = at.duration_since(SystemTime::now()).unwrap_or_default();
+                            tokio::time::sleep(wait).await
                         }
+                        None => std::future::pending().await,
                     }
-                    Err(error) => {
-                        tracing::error!(?path, ?error, "Internal error in file watcher");
-                    }
+                };
+                tokio::select! {
+                    result = file_watcher.recv() => match result {
+                        Some(Ok(())) => inner_clone.reload(&path, grace).await,
+                        Some(Err(error)) => {
+                            tracing::error!(?path, ?error, "Internal error in file watcher");
+                        }
+                        None => break,
+                    },
+                    () = prune => inner_clone.prune_replaced().await,
                 }
             }
         });
@@ -299,6 +272,89 @@ impl FileBasedKeyManager {
                 Ok((key_info.key_config.public_key_data()?, key_info))
             })
             .collect()
+    }
+}
+
+impl FileBasedKeyManagerInner {
+    /// Reloads the key file. On success the new keys replace the current ones, which keep
+    /// decrypting for `grace`, as do earlier replaced keys still within theirs. A file whose keys
+    /// are unchanged, as after a `touch` or a second event for one write, changes nothing.
+    async fn reload(&self, path: &Path, grace: Duration) {
+        tracing::info!(?path, "Key file changed, attempting to reload OHTTP keys");
+        let new_keys = match FileBasedKeyManager::load_keys(path).await {
+            Ok(new_keys) => new_keys,
+            Err(error) => {
+                tracing::error!(
+                    ?path,
+                    ?error,
+                    "Failed to reload OHTTP keys from file, keeping the current keys"
+                );
+                return;
+            }
+        };
+
+        let old_keys = {
+            let mut keys = self.keys.write().await;
+            let ids = |keys: &Keys| -> Vec<(PublicKeyData, u8)> {
+                keys.iter()
+                    .map(|(p, k)| (p.clone(), k.key_config.key_id()))
+                    .collect()
+            };
+            if ids(&keys) == ids(&new_keys) {
+                tracing::info!(?path, "The key file's keys are unchanged");
+                return;
+            }
+            let old = std::mem::replace(&mut *keys, new_keys.clone());
+
+            let is_current = |public_key_data: &PublicKeyData| {
+                new_keys.iter().any(|(p, _)| p == public_key_data)
+            };
+            let now = SystemTime::now();
+            let mut replaced = self.replaced.write().await;
+            replaced.retain(|(p, k)| k.expire_at > now && !is_current(p));
+            replaced.extend(old.iter().filter(|(p, _)| !is_current(p)).cloned().map(
+                |(public_key_data, mut key_info)| {
+                    key_info.expire_at = now + grace;
+                    (public_key_data, key_info)
+                },
+            ));
+            old
+        };
+
+        // Trigger creation events for the new keys
+        for (_, key_info) in &new_keys {
+            self.callback_manager
+                .trigger(&KeyChangeEvent::Created {
+                    key_info: Cow::Borrowed(key_info),
+                })
+                .await;
+        }
+
+        // Trigger removal events for the old keys
+        for (_, key_info) in &old_keys {
+            self.callback_manager
+                .trigger(&KeyChangeEvent::Removed {
+                    key_info: Cow::Borrowed(key_info),
+                })
+                .await;
+        }
+
+        tracing::info!(?path, "Successfully reloaded OHTTP keys from file");
+    }
+
+    /// When the first replaced key expires, if any.
+    async fn next_replaced_expiry(&self) -> Option<SystemTime> {
+        let replaced = self.replaced.read().await;
+        replaced.iter().map(|(_, k)| k.expire_at).min()
+    }
+
+    /// Drops expired replaced keys, and so their seeds.
+    async fn prune_replaced(&self) {
+        let now = SystemTime::now();
+        self.replaced
+            .write()
+            .await
+            .retain(|(_, k)| k.expire_at > now);
     }
 }
 
@@ -470,6 +526,94 @@ mod tests {
             assert_eq!(after.len(), 1);
             assert_eq!(after[0].key_config.public_key_data()?, before);
             Ok(())
+        })
+        .await
+    }
+
+    const SEED_3: &str = "1111111111111111111111111111111111111111111111111111111111111111";
+
+    /// A manager's state without its watcher, so reloads happen only when a test asks.
+    async fn unwatched(path: &Path) -> anyhow::Result<FileBasedKeyManagerInner> {
+        Ok(FileBasedKeyManagerInner {
+            keys: RwLock::new(FileBasedKeyManager::load_keys(path).await?),
+            replaced: RwLock::new(Vec::new()),
+            callback_manager: CallbackManager::new(),
+        })
+    }
+
+    async fn replaced_public_keys(inner: &FileBasedKeyManagerInner) -> Vec<PublicKeyData> {
+        let replaced = inner.replaced.read().await;
+        replaced.iter().map(|(p, _)| p.clone()).collect()
+    }
+
+    async fn current_public_key(inner: &FileBasedKeyManagerInner) -> PublicKeyData {
+        inner.keys.read().await[0].0.clone()
+    }
+
+    #[tokio::test]
+    async fn a_reload_with_unchanged_keys_changes_nothing() -> anyhow::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("keys.json");
+        std::fs::write(&path, key_file(&[("x25519_sha256", SEED_1)]))?;
+        let inner = unwatched(&path).await?;
+        let before = current_public_key(&inner).await;
+
+        inner.reload(&path, REPLACED_KEY_GRACE).await;
+        assert_eq!(current_public_key(&inner).await, before);
+        assert!(replaced_public_keys(&inner).await.is_empty());
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn quick_reloads_keep_every_key_still_in_its_grace() -> anyhow::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("keys.json");
+        let write = |seed| std::fs::write(&path, key_file(&[("x25519_sha256", seed)]));
+        write(SEED_1)?;
+        let inner = unwatched(&path).await?;
+        let first = current_public_key(&inner).await;
+
+        write(SEED_2)?;
+        inner.reload(&path, REPLACED_KEY_GRACE).await;
+        let second = current_public_key(&inner).await;
+        write(SEED_3)?;
+        inner.reload(&path, REPLACED_KEY_GRACE).await;
+        assert_eq!(
+            replaced_public_keys(&inner).await,
+            [first.clone(), second.clone()]
+        );
+
+        // Going back to an earlier key makes it current, not replaced.
+        write(SEED_1)?;
+        inner.reload(&path, REPLACED_KEY_GRACE).await;
+        assert_eq!(current_public_key(&inner).await, first);
+        let replaced = replaced_public_keys(&inner).await;
+        assert_eq!(replaced.len(), 2);
+        assert!(!replaced.contains(&first));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn replaced_keys_are_dropped_once_expired() -> anyhow::Result<()> {
+        run_test_with_tokio_runtime(|runtime| async move {
+            let dir = tempfile::tempdir()?;
+            let path = dir.path().join("keys.json");
+            std::fs::write(&path, key_file(&[("x25519_sha256", SEED_1)]))?;
+            let manager =
+                FileBasedKeyManager::with_grace(runtime, path.clone(), Duration::from_millis(200))
+                    .await?;
+            let old = current_public_key(&manager.inner).await;
+
+            std::fs::write(&path, key_file(&[("x25519_sha256", SEED_2)]))?;
+            for _ in 0..50 {
+                if current_public_key(&manager.inner).await != old
+                    && replaced_public_keys(&manager.inner).await.is_empty()
+                {
+                    return Ok(());
+                }
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+            anyhow::bail!("the replaced key was not dropped")
         })
         .await
     }
