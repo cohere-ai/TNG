@@ -1,8 +1,11 @@
-use std::{sync::Arc, time::SystemTime};
+use std::{
+    sync::{Arc, LazyLock},
+    time::SystemTime,
+};
 
 use crate::tunnel::ra_context::{RaContext, VerifyContextSet};
 use crate::tunnel::utils::{cert_manager::CertManager, runtime::TokioRuntime};
-use anyhow::{Context as _, Result};
+use anyhow::Result;
 
 #[allow(unused)]
 pub struct RustlsDummyCert {}
@@ -17,8 +20,10 @@ impl RustlsDummyCert {
     }
 }
 
-/// The only signature algorithm RATS-TLS accepts, in certificates and handshakes: ML-DSA-65
-/// (FIPS 204), a post-quantum signature.
+/// The only signature algorithm RATS-TLS accepts from a peer: ML-DSA-65 (FIPS 204), a
+/// post-quantum signature. It applies to the handshake signature (`CertificateVerify`), so the
+/// peer's certificate key must be ML-DSA-65. The verifiers don't check certificate signatures:
+/// trust comes from attestation, which binds the certificate key.
 pub static RATS_TLS_SIGNATURE_ALGS: rustls::crypto::WebPkiSupportedAlgorithms =
     rustls::crypto::WebPkiSupportedAlgorithms {
         all: &[rustls_webpki::aws_lc_rs::ML_DSA_65],
@@ -42,41 +47,44 @@ pub fn new_ml_dsa_cert(common_name: &str) -> Result<(rustls::sign::CertifiedKey,
     let certified_key = rustls::sign::CertifiedKey::from_der(
         vec![cert.der().clone()],
         rustls::pki_types::PrivateKeyDer::Pkcs8(key.serialize_der().into()),
-        &*rats_tls_crypto_provider()?,
+        &rats_tls_crypto_provider(),
     )?;
     Ok((certified_key, params.not_after.into()))
 }
 
-/// The crypto provider for RATS-TLS: the installed default (aws-lc-rs), with only post-quantum
-/// algorithms, so peers without them, such as TNG 1.10.0 and earlier, can't connect:
+/// The crypto provider for RATS-TLS: aws-lc-rs, whatever provider the process installed, with
+/// only post-quantum algorithms, so peers without them, such as TNG 1.10.0 and earlier, can't
+/// connect:
 ///
 /// - the X25519MLKEM768 key exchange, a hybrid of ML-KEM-768 and X25519;
 /// - [`RATS_TLS_SIGNATURE_ALGS`] for peer signatures;
 /// - TLS 1.3 ciphers without AES-128-GCM: AES-256-GCM and ChaCha20-Poly1305.
-fn rats_tls_crypto_provider() -> Result<Arc<rustls::crypto::CryptoProvider>> {
-    let default = rustls::crypto::CryptoProvider::get_default()
-        .context("rustls crypto provider not installed")?;
-    Ok(Arc::new(rustls::crypto::CryptoProvider {
-        cipher_suites: default
-            .cipher_suites
-            .iter()
-            .copied()
-            .filter(|suite| {
-                suite.tls13().is_some()
-                    && suite.suite() != rustls::CipherSuite::TLS13_AES_128_GCM_SHA256
-            })
-            .collect(),
-        kx_groups: vec![rustls::crypto::aws_lc_rs::kx_group::X25519MLKEM768],
-        signature_verification_algorithms: RATS_TLS_SIGNATURE_ALGS,
-        ..(**default).clone()
-    }))
+fn rats_tls_crypto_provider() -> Arc<rustls::crypto::CryptoProvider> {
+    static PROVIDER: LazyLock<Arc<rustls::crypto::CryptoProvider>> = LazyLock::new(|| {
+        let aws_lc_rs = rustls::crypto::aws_lc_rs::default_provider();
+        Arc::new(rustls::crypto::CryptoProvider {
+            cipher_suites: aws_lc_rs
+                .cipher_suites
+                .iter()
+                .copied()
+                .filter(|suite| {
+                    suite.tls13().is_some()
+                        && suite.suite() != rustls::CipherSuite::TLS13_AES_128_GCM_SHA256
+                })
+                .collect(),
+            kx_groups: vec![rustls::crypto::aws_lc_rs::kx_group::X25519MLKEM768],
+            signature_verification_algorithms: RATS_TLS_SIGNATURE_ALGS,
+            ..aws_lc_rs
+        })
+    });
+    PROVIDER.clone()
 }
 
 /// A TLS 1.3 client config builder for RATS-TLS. See [`rats_tls_crypto_provider`].
 pub fn rats_tls_client_config_builder(
 ) -> Result<rustls::ConfigBuilder<rustls::ClientConfig, rustls::WantsVerifier>> {
     Ok(
-        rustls::ClientConfig::builder_with_provider(rats_tls_crypto_provider()?)
+        rustls::ClientConfig::builder_with_provider(rats_tls_crypto_provider())
             .with_protocol_versions(&[&rustls::version::TLS13])?,
     )
 }
@@ -86,7 +94,7 @@ pub fn rats_tls_client_config_builder(
 pub fn rats_tls_server_config_builder(
 ) -> Result<rustls::ConfigBuilder<rustls::ServerConfig, rustls::WantsVerifier>> {
     Ok(
-        rustls::ServerConfig::builder_with_provider(rats_tls_crypto_provider()?)
+        rustls::ServerConfig::builder_with_provider(rats_tls_crypto_provider())
             .with_protocol_versions(&[&rustls::version::TLS13])?,
     )
 }
