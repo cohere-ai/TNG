@@ -24,8 +24,9 @@ jobs:
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v6
+      # Go builds the AWS-LC-FIPS module; the macOS runner image doesn't have it.
       - if: runner.os == 'macOS'
-        run: brew install protobuf
+        run: brew install protobuf go
       - if: runner.os == 'Windows'
         run: choco install protoc -y
       # No `rust-toolchain` input on purpose: the action walks up from the manifest
