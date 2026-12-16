@@ -6394,6 +6394,7 @@ dependencies = [
  "ring",
  "rsa",
  "rstest",
+ "rustls",
  "rustls-pki-types",
  "rustls-webpki",
  "serde",

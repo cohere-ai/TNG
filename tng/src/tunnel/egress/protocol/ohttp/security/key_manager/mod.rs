@@ -12,7 +12,7 @@ use std::time::SystemTime;
 use anyhow::{anyhow, bail, Result};
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
-use ohttp::hpke::{Aead, Kdf, Kem};
+use ohttp::hpke::{Kdf, Kem};
 use zeroize::Zeroizing;
 
 pub mod callback_manager;
@@ -24,9 +24,10 @@ pub mod self_generated;
 /// support X-Wing, including TNG ingresses up to 1.10.0.
 pub const KEMS: [Kem; 2] = [Kem::X25519Sha256, Kem::XWing];
 
-/// The AEADs each key offers, all with 256-bit keys. TNG ingresses take the first one.
+/// The suites each key offers: [`AEADS`](crate::tunnel::ohttp::AEADS), in order. TNG ingresses
+/// take the first one.
 pub(crate) fn symmetric_suites() -> Vec<ohttp::SymmetricSuite> {
-    [Aead::ChaCha20Poly1305, Aead::Aes256Gcm]
+    crate::tunnel::ohttp::AEADS
         .into_iter()
         .map(|aead| ohttp::SymmetricSuite::new(Kdf::HkdfSha256, aead))
         .collect()
