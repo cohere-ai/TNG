@@ -273,7 +273,8 @@ impl FileBasedKeyManager {
                         KeySeed::LEN * 2
                     )
                 })?;
-                let seed = KeySeed::from_bytes(bytes.as_slice())?;
+                let seed = KeySeed::from_bytes(bytes.as_slice())
+                    .with_context(|| format!("key {index}"))?;
                 // RFC 9180 §9.2.3: a DeriveKeyPair input must not be reused, in particular not
                 // for a different KEM.
                 if seeds.iter().any(|s| s.as_bytes() == seed.as_bytes()) {
