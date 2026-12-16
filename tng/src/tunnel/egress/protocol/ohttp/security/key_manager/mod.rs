@@ -24,8 +24,9 @@ pub mod self_generated;
 /// support X-Wing, including TNG ingresses up to 1.10.0.
 pub const KEMS: [Kem; 2] = [Kem::X25519Sha256, Kem::XWing];
 
+/// The AEADs each key offers, all with 256-bit keys. TNG ingresses take the first one.
 pub(crate) fn symmetric_suites() -> Vec<ohttp::SymmetricSuite> {
-    [Aead::ChaCha20Poly1305, Aead::Aes256Gcm, Aead::Aes128Gcm]
+    [Aead::ChaCha20Poly1305, Aead::Aes256Gcm]
         .into_iter()
         .map(|aead| ohttp::SymmetricSuite::new(Kdf::HkdfSha256, aead))
         .collect()
