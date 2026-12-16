@@ -9,8 +9,8 @@ use crate::tee::{
     serialize_canon_json, wrap_runtime_data_as_structed, GenericAttester, ReportData,
 };
 
-use super::attester_common::{derive_runtime_data_hash, parse_gpu_evidence};
-use super::evidence::{ItaEvidence, ItaNonce};
+use super::attester_common::{derive_runtime_data_hash, gpu_ueids, parse_gpu_evidence};
+use super::evidence::{ItaEvidence, ItaNonce, GPU_UEIDS_CLAIM};
 
 /// ITA-specific attester wrapping the shared [`AaClient`].
 ///
@@ -21,8 +21,9 @@ use super::evidence::{ItaEvidence, ItaNonce};
 ///   - **Nonce binding**: `SHA-512(nonce.val || nonce.iat || runtime_data)` — components of
 ///     the ITA nonce and runtime_data mixed into evidence so the verifier can prove freshness.
 ///   - **GPU evidence binding**: The nonce must also be featured in the GPU evidence with
-///     hash `SHA-256(nonce.val || nonce.iat)`. Sharing the nonce is what links the GPU
-///     evidence to the TDX quote; [`ItaVerifier`] checks it against the token's GPU claims.
+///     hash `SHA-256(nonce.val || nonce.iat)`, which makes the GPU evidence fresh. The
+///     runtime_data also lists each GPU's `ueid`, which ties the GPUs to this CVM.
+///     [`ItaVerifier`] checks both against the token's GPU claims.
 ///
 /// This attester also parses AA-specific response formats (e.g. the
 /// `device_evidence_list` blob from `get_additional_evidence`) into the
@@ -52,7 +53,7 @@ impl GenericAttester for ItaAttester {
     type Evidence = ItaEvidence;
 
     async fn get_evidence(&self, report_data: &ReportData) -> Result<ItaEvidence> {
-        let runtime_data_value = wrap_runtime_data_as_structed(report_data)?;
+        let mut runtime_data_value = wrap_runtime_data_as_structed(report_data)?;
 
         // Nonce is optional: present in OHTTP flows (converter fetches it and puts
         // it into challenge_token), currently absent in RA-TLS cert generation.
@@ -90,6 +91,10 @@ impl GenericAttester for ItaAttester {
             Some(blob) => parse_gpu_evidence(blob, ae_runtime_data_hash)?,
             None => None,
         };
+
+        // List the GPUs in the runtime data, which the TDX quote covers, so the verifier can tell
+        // they belong to this CVM.
+        runtime_data_value[GPU_UEIDS_CLAIM] = gpu_ueids(nvgpu_evidence.as_ref())?.into();
 
         let runtime_data_bytes = serialize_canon_json(&runtime_data_value)?;
 

@@ -3836,7 +3836,8 @@ dependencies = [
 [[package]]
 name = "intel-tee-quote-verification-rs"
 version = "0.4.0"
-source = "git+https://github.com/intel/confidential-computing.tee.dcap?tag=DCAP_1.27#ecdb68e9854b20d5f6a27cd874f7e89e977e9ca1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "ef8af25f13d2c29b287003406d19b7733e6149dec82a65d02aa9af3bb0bee73f"
 dependencies = [
  "intel-tee-quote-verification-sys",
 ]
@@ -6317,7 +6318,7 @@ dependencies = [
 
 [[package]]
 name = "rats-cert"
-version = "1.9.0"
+version = "1.10.0"
 dependencies = [
  "anyhow",
  "as-any",
@@ -6336,6 +6337,7 @@ dependencies = [
  "jsonwebtoken",
  "kbs-types",
  "key-value-storage",
+ "num-bigint 0.4.8",
  "p256 0.13.2",
  "pkcs8",
  "prost",
@@ -8503,7 +8505,7 @@ dependencies = [
 
 [[package]]
 name = "tng"
-version = "1.9.0"
+version = "1.10.0"
 dependencies = [
  "again",
  "anyhow",
@@ -8604,7 +8606,7 @@ dependencies = [
 
 [[package]]
 name = "tng-python"
-version = "1.9.0"
+version = "1.10.0"
 dependencies = [
  "anyhow",
  "axum",
@@ -8627,7 +8629,7 @@ dependencies = [
 
 [[package]]
 name = "tng-testsuite"
-version = "1.9.0"
+version = "1.10.0"
 dependencies = [
  "again",
  "anyhow",
