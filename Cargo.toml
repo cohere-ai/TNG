@@ -19,7 +19,7 @@ edition = "2021"
 license = "Apache-2.0"
 homepage = "https://github.com/cohere-ai/TNG"
 repository = "https://github.com/cohere-ai/TNG"
-version = "1.9.0"
+version = "1.10.0"
 
 [workspace.dependencies]
 # `rand` (jitter, unused here) is off: it pulls rand 0.7, which has a published advisory.
@@ -82,6 +82,7 @@ kbs-types = {version = "0.18", default-features = false, features = ["alloc"]}
 netns-rs = "0.1.0"
 nix = "0.30.1"
 notify = "7.0.0"
+num-bigint = "0.4.6"
 once_cell = "1.21.3"
 opentelemetry = "0.32.0"
 opentelemetry-otlp = {version = "0.32.0", default-features = false}
@@ -185,6 +186,12 @@ rev = "d487809188c3c92e397bc92e2cb2a85eb982c980"
 # deps/intel-tee-quote-verification-sys/README.md.
 [patch.crates-io.intel-tee-quote-verification-sys]
 path = "deps/intel-tee-quote-verification-sys/generated"
+
+# Trustee takes the safe wrapper over that crate from Intel's git repository at DCAP_1.27,
+# and Cargo clones git dependencies with every submodule (boringssl, krb5, ...), which costs
+# minutes per CI job. crates.io 0.4.0 is published from that same commit (ecdb68e).
+[patch."https://github.com/intel/confidential-computing.tee.dcap".intel-tee-quote-verification-rs]
+version = "=0.4.0"
 
 # The native build uses stock reqwest and hyper-util. The inclavare reqwest fork adds
 # set_mark() (see the netfilter note in tng/src/config/ingress.rs) plus wasm stream
