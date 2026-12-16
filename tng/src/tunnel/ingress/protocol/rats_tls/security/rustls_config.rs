@@ -120,15 +120,45 @@ mod tests {
             .config
     }
 
+    /// A self-signed ML-DSA-65 certificate, the kind RATS-TLS uses.
+    fn ml_dsa_cert() -> Arc<rustls::sign::SingleCertAndKey> {
+        let (key, _) = crate::tunnel::utils::rustls_config::new_ml_dsa_cert("test").unwrap();
+        Arc::new(rustls::sign::SingleCertAndKey::from(key))
+    }
+
     /// A self-signed P-256 certificate, the kind TNG 1.10.0 and earlier present.
-    fn p256_cert(provider: &rustls::crypto::CryptoProvider) -> Arc<rustls::sign::SingleCertAndKey> {
+    fn p256_cert() -> Arc<rustls::sign::SingleCertAndKey> {
         let key = rcgen::KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).unwrap();
         let cert = rcgen::CertificateParams::default()
             .self_signed(&key)
             .unwrap();
         let key_der = rustls::pki_types::PrivateKeyDer::Pkcs8(key.serialize_der().into());
-        let key = rustls::sign::CertifiedKey::from_der(vec![cert.der().clone()], key_der, provider);
+        let provider = rustls::crypto::aws_lc_rs::default_provider();
+        let key =
+            rustls::sign::CertifiedKey::from_der(vec![cert.der().clone()], key_der, &provider);
         Arc::new(rustls::sign::SingleCertAndKey::from(key.unwrap()))
+    }
+
+    /// A TLS 1.3 client on `provider` that accepts any server.
+    fn client_on(provider: rustls::crypto::CryptoProvider) -> rustls::ClientConfig {
+        rustls::ClientConfig::builder_with_provider(Arc::new(provider))
+            .with_protocol_versions(&[&rustls::version::TLS13])
+            .unwrap()
+            .dangerous()
+            .with_custom_certificate_verifier(Arc::new(DummyServerCertVerifier::new().unwrap()))
+            .with_no_client_auth()
+    }
+
+    /// A TLS 1.3 server on `provider` that presents `cert`.
+    fn server_on(
+        provider: rustls::crypto::CryptoProvider,
+        cert: Arc<rustls::sign::SingleCertAndKey>,
+    ) -> rustls::ServerConfig {
+        rustls::ServerConfig::builder_with_provider(Arc::new(provider))
+            .with_protocol_versions(&[&rustls::version::TLS13])
+            .unwrap()
+            .with_no_client_auth()
+            .with_cert_resolver(cert)
     }
 
     async fn handshake() -> (
@@ -189,124 +219,112 @@ mod tests {
         Some(group)
     }
 
+    /// RATS-TLS connects only with X25519MLKEM768, ML-DSA-65 and a cipher other than
+    /// AES-128-GCM. Each failing case changes one of them on one end.
     #[tokio::test]
-    async fn rats_tls_uses_only_post_quantum_algorithms() {
-        let new_client = nora_client;
-        let new_server = nora_server;
-        let aes_128 = |suites: &[rustls::SupportedCipherSuite]| {
-            suites
-                .iter()
-                .any(|s| s.suite() == rustls::CipherSuite::TLS13_AES_128_GCM_SHA256)
+    async fn rats_tls_accepts_only_post_quantum_peers() {
+        use crate::tunnel::utils::rustls_config::rats_tls_crypto_provider;
+        use rustls::crypto::aws_lc_rs::{cipher_suite, default_provider, kx_group};
+        use rustls::crypto::CryptoProvider;
+
+        let post_quantum = || (*rats_tls_crypto_provider()).clone();
+        // The key exchanges of TNG 1.10.0 and earlier.
+        let classical = || CryptoProvider {
+            kx_groups: vec![kx_group::X25519, kx_group::SECP256R1, kx_group::SECP384R1],
+            ..post_quantum()
         };
-        assert!(!aes_128(
-            &new_client().await.crypto_provider().cipher_suites
-        ));
-        assert!(!aes_128(
-            &new_server().await.crypto_provider().cipher_suites
-        ));
-        // The configs TNG 1.10.0 and earlier build: the ring provider, whose key exchanges are
-        // X25519, P-256 and P-384, and a P-256 certificate.
-        let old_provider = || Arc::new(rustls::crypto::ring::default_provider());
-        let old_client = || {
-            let mut config = rustls::ClientConfig::builder_with_provider(old_provider())
-                .with_protocol_versions(&[&rustls::version::TLS13])
-                .unwrap()
-                .with_root_certificates(RootCertStore::empty())
-                .with_no_client_auth();
-            config
-                .dangerous()
-                .set_certificate_verifier(Arc::new(DummyServerCertVerifier::new().unwrap()));
-            config
-        };
-        let old_server = || {
-            rustls::ServerConfig::builder_with_provider(old_provider())
-                .with_protocol_versions(&[&rustls::version::TLS13])
-                .unwrap()
-                .with_no_client_auth()
-                .with_cert_resolver(p256_cert(&old_provider()))
+        let aes_128_only = || CryptoProvider {
+            cipher_suites: vec![cipher_suite::TLS13_AES_128_GCM_SHA256],
+            ..default_provider()
         };
 
         assert_eq!(
-            handshake_with(new_client().await, new_server().await).await,
+            handshake_with(nora_client().await, nora_server().await).await,
             Some(rustls::NamedGroup::X25519MLKEM768)
         );
-        // No classical fallback: older peers have no group in common with us.
-        assert_eq!(handshake_with(new_client().await, old_server()).await, None);
-        assert_eq!(handshake_with(old_client(), new_server().await).await, None);
-        // Nor a classical certificate, even with the post-quantum key exchange.
-        let mut p256_server = new_server().await;
-        p256_server.cert_resolver = p256_cert(p256_server.crypto_provider());
-        assert_eq!(handshake_with(new_client().await, p256_server).await, None);
-        // Nor a peer that offers only AES-128-GCM.
-        let aes_128_only = Arc::new(rustls::crypto::CryptoProvider {
-            cipher_suites: vec![rustls::crypto::aws_lc_rs::cipher_suite::TLS13_AES_128_GCM_SHA256],
-            ..(**new_client().await.crypto_provider()).clone()
-        });
-        let aes_128_client = rustls::ClientConfig::builder_with_provider(aes_128_only)
-            .with_protocol_versions(&[&rustls::version::TLS13])
-            .unwrap()
-            .dangerous()
-            .with_custom_certificate_verifier(Arc::new(DummyServerCertVerifier::new().unwrap()))
-            .with_no_client_auth();
-        assert_eq!(
-            handshake_with(aes_128_client, new_server().await).await,
-            None
-        );
+        let rejected = [
+            (
+                "classical client",
+                client_on(classical()),
+                nora_server().await,
+            ),
+            (
+                "classical server",
+                nora_client().await,
+                server_on(classical(), ml_dsa_cert()),
+            ),
+            (
+                "P-256 server",
+                nora_client().await,
+                server_on(post_quantum(), p256_cert()),
+            ),
+            (
+                "AES-128-only client",
+                client_on(aes_128_only()),
+                nora_server().await,
+            ),
+            (
+                "AES-128-only server",
+                nora_client().await,
+                server_on(aes_128_only(), ml_dsa_cert()),
+            ),
+        ];
+        for (case, client, server) in rejected {
+            assert_eq!(handshake_with(client, server).await, None, "{case}");
+        }
     }
 
-    /// The attested verifiers, which check the peer's handshake signature, take only ML-DSA-65.
-    /// `TngServerCertVerifier` checks a server's, and `TngClientCertVerifier` a client's.
+    /// The attested verifiers, which check the peer's handshake signature, take only ML-DSA-65:
+    /// `TngServerCertVerifier` from servers, `TngClientCertVerifier` from clients.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn attested_verifiers_accept_only_ml_dsa_peers() -> anyhow::Result<()> {
         use crate::tunnel::attestation_metrics::AttestationMetrics;
         use crate::tunnel::ra_context::VerifyContextSet;
-        use crate::tunnel::utils::rustls_config::new_ml_dsa_cert;
 
         crate::tests::run_test_with_tokio_runtime(|runtime| async move {
             let verify_ctx =
                 VerifyContextSet::new(&[], AttestationMetrics::noop(), &runtime).await?;
             let verify = TlsConfigGenerator::Verify(Arc::new(verify_ctx));
-
-            let verifying_client = || async {
-                verify
-                    .get_one_time_rustls_client_config()
-                    .await
-                    .unwrap()
-                    .config
+            let verifying_client = || verify.get_one_time_rustls_client_config();
+            let verifying_server = || verify.get_one_time_rustls_server_config();
+            let client_with = |mut config: rustls::ClientConfig, cert| {
+                config.client_auth_cert_resolver = cert;
+                config
             };
-            assert!(
-                handshake_with(verifying_client().await, nora_server().await)
-                    .await
-                    .is_some()
-            );
-            let mut p256_server = nora_server().await;
-            p256_server.cert_resolver = p256_cert(p256_server.crypto_provider());
-            assert_eq!(
-                handshake_with(verifying_client().await, p256_server).await,
-                None
-            );
+            let post_quantum =
+                || (*crate::tunnel::utils::rustls_config::rats_tls_crypto_provider()).clone();
 
-            let verifying_server = || async {
-                verify
-                    .get_one_time_rustls_server_config()
-                    .await
-                    .unwrap()
-                    .config
-            };
-            let mut ml_dsa_client = nora_client().await;
-            ml_dsa_client.client_auth_cert_resolver = Arc::new(
-                rustls::sign::SingleCertAndKey::from(new_ml_dsa_cert("peer")?.0),
-            );
-            assert!(handshake_with(ml_dsa_client, verifying_server().await)
-                .await
-                .is_some());
-            // The server asks for ML-DSA-65 only, so a P-256 client has no certificate to send.
-            let mut p256_client = nora_client().await;
-            p256_client.client_auth_cert_resolver = p256_cert(p256_client.crypto_provider());
-            assert_eq!(
-                handshake_with(p256_client, verifying_server().await).await,
-                None
-            );
+            let cases = [
+                (
+                    "ML-DSA-65 server",
+                    verifying_client().await?.config,
+                    nora_server().await,
+                    true,
+                ),
+                (
+                    "P-256 server",
+                    verifying_client().await?.config,
+                    server_on(post_quantum(), p256_cert()),
+                    false,
+                ),
+                (
+                    "ML-DSA-65 client",
+                    client_with(nora_client().await, ml_dsa_cert()),
+                    verifying_server().await?.config,
+                    true,
+                ),
+                (
+                    // The server asks for ML-DSA-65 only, so this client has nothing to send.
+                    "P-256 client",
+                    client_with(nora_client().await, p256_cert()),
+                    verifying_server().await?.config,
+                    false,
+                ),
+            ];
+            for (case, client, server, connects) in cases {
+                let connected = handshake_with(client, server).await.is_some();
+                assert_eq!(connected, connects, "{case}");
+            }
             Ok(())
         })
         .await
