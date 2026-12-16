@@ -38,8 +38,12 @@ ARG BUILTIN_AS_NVIDIA=1
 # (2.39), and a binary only runs on a glibc at least as new as the one it was built against.
 FROM rust:1.95.0-bookworm AS builder
 
+# cmake, golang-go and perl build the AWS-LC-FIPS module behind the `fips` feature.
 RUN apt-get update && apt-get install -y --no-install-recommends \
+    cmake \
+    golang-go \
     libprotobuf-dev \
+    perl \
     protobuf-compiler \
     && rm -rf /var/lib/apt/lists/*
 
@@ -90,7 +94,7 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry \
     tdx=$(bool BUILTIN_AS_TDX "$BUILTIN_AS_TDX"); \
     azsnp=$(bool BUILTIN_AS_AZSNP "$BUILTIN_AS_AZSNP"); \
     nvidia=$(bool BUILTIN_AS_NVIDIA "$BUILTIN_AS_NVIDIA"); \
-    features=""; \
+    features=",fips"; \
     [ -z "$tdx" ] || features="$features,coco-builtin-as-tdx"; \
     [ -z "$azsnp" ] || features="$features,coco-builtin-as-azsnp"; \
     [ -z "$nvidia" ] || features="$features,coco-builtin-as-nvidia"; \

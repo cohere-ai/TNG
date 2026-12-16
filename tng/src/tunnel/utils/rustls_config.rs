@@ -28,12 +28,11 @@ impl RustlsDummyCert {
     }
 }
 
-/// The crypto provider for RATS-TLS: the installed default, offering only these key exchanges:
+/// The crypto provider for RATS-TLS: the installed default (aws-lc-rs), offering only the
+/// X25519MLKEM768 key exchange, a post-quantum hybrid of ML-KEM-768 and X25519. Peers without it,
+/// such as TNG 1.9.0 and earlier, can't connect.
 ///
-/// - X25519MLKEM768, a post-quantum hybrid (ML-KEM-768 with X25519), first;
-/// - X25519, for peers without it, such as TNG 1.9.0 and earlier.
-///
-/// The browser build has no ML-KEM, so it offers X25519 only.
+/// The browser build has no aws-lc, so it offers X25519 only.
 fn rats_tls_crypto_provider() -> Result<Arc<rustls::crypto::CryptoProvider>> {
     let default = rustls::crypto::CryptoProvider::get_default()
         .context("rustls crypto provider not installed")?;
@@ -41,6 +40,7 @@ fn rats_tls_crypto_provider() -> Result<Arc<rustls::crypto::CryptoProvider>> {
         kx_groups: vec![
             #[cfg(unix)]
             rustls::crypto::aws_lc_rs::kx_group::X25519MLKEM768,
+            #[cfg(wasm)]
             rustls::crypto::ring::kx_group::X25519,
         ],
         ..(**default).clone()

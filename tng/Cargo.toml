@@ -109,7 +109,8 @@ async-tungstenite = {version = "0.25.1", optional = true, features = ["tokio-run
 axum = {workspace = true, default-features = true, features = ["tokio", "http1", "http2", "ws"]}
 notify = {workspace = true}
 rats-cert = {path = "../rats-cert", default-features = false, features = ["crypto-rustcrypto", "attester-coco", "verifier-coco", "attester-ita", "verifier-ita", "provenance", "verifier-ita-rp-policy"]}
-# For the X25519MLKEM768 key exchange in RATS-TLS. aws-lc is C and doesn't build for the browser.
+# Native builds use the aws-lc-rs provider (see `main.rs`); aws-lc is C and doesn't build for the
+# browser, so wasm uses ring.
 rustls = {workspace = true, default-features = false, features = ["aws_lc_rs"]}
 socket2 = {workspace = true}
 tokio = {workspace = true, default-features = true, features = ["rt-multi-thread", "time", "process"]}
@@ -181,6 +182,10 @@ coco-builtin-as-nvidia = ["__coco-builtin-as", "rats-cert/coco-builtin-as-nvidia
 coco-builtin-as-sgx = ["__coco-builtin-as", "rats-cert/coco-builtin-as-sgx"]
 coco-builtin-as-snp = ["__coco-builtin-as", "rats-cert/coco-builtin-as-snp"]
 coco-builtin-as-tdx = ["__coco-builtin-as", "rats-cert/coco-builtin-as-tdx"]
+
+# Native TLS through the AWS-LC-FIPS module. It allows only FIPS-approved algorithms, so TLS
+# loses ChaCha20-Poly1305 and plain X25519. Building it needs CMake, Go and Perl.
+fips = ["rustls/fips"]
 
 tokio-console = ["dep:console-subscriber", "tokio/tracing"]
 

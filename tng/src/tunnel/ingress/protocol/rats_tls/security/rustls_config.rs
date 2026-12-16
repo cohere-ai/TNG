@@ -153,32 +153,31 @@ mod tests {
         );
     }
 
-    /// Completes a handshake and returns the key exchange group it used.
-    async fn negotiated_group(
+    /// Runs a handshake. On success, returns the key exchange group both ends used.
+    async fn handshake_with(
         client_config: rustls::ClientConfig,
         server_config: rustls::ServerConfig,
-    ) -> rustls::NamedGroup {
+    ) -> Option<rustls::NamedGroup> {
         let (client_io, server_io) = tokio::io::duplex(16384);
         let server = TlsAcceptor::from(Arc::new(server_config)).accept(server_io);
         let client = TlsConnector::from(Arc::new(client_config))
             .connect(ServerName::try_from("localhost").unwrap(), client_io);
         let (client, server) = tokio::join!(client, server);
-        let (client, server) = (client.unwrap(), server.unwrap());
-        let group = client.get_ref().1.negotiated_key_exchange_group().unwrap();
+        let (client, server) = (client.ok()?, server.ok()?);
         assert_eq!(
-            server
-                .get_ref()
-                .1
-                .negotiated_key_exchange_group()
-                .unwrap()
-                .name(),
-            group.name()
+            client.get_ref().1.handshake_kind(),
+            Some(rustls::HandshakeKind::Full)
         );
-        group.name()
+        let group = client.get_ref().1.negotiated_key_exchange_group()?.name();
+        assert_eq!(
+            server.get_ref().1.negotiated_key_exchange_group()?.name(),
+            group
+        );
+        Some(group)
     }
 
     #[tokio::test]
-    async fn rats_tls_negotiates_post_quantum_key_exchange_and_falls_back_to_x25519() {
+    async fn rats_tls_uses_only_the_post_quantum_key_exchange() {
         let new_client = || async {
             TlsConfigGenerator::NoRa
                 .get_one_time_rustls_client_config()
@@ -193,39 +192,40 @@ mod tests {
                 .unwrap()
                 .config
         };
-        // TNG 1.9.0 and earlier: the default ring provider, which has no ML-KEM.
+        #[cfg(feature = "fips")]
+        {
+            assert!(new_client().await.fips());
+            assert!(new_server().await.fips());
+        }
+        // The configs TNG 1.9.0 and earlier build: the ring provider, whose key exchanges are
+        // X25519, P-256 and P-384.
+        let old_provider = || Arc::new(rustls::crypto::ring::default_provider());
         let old_client = || {
-            let mut config =
-                rustls::ClientConfig::builder_with_protocol_versions(&[&rustls::version::TLS13])
-                    .with_root_certificates(RootCertStore::empty())
-                    .with_no_client_auth();
+            let mut config = rustls::ClientConfig::builder_with_provider(old_provider())
+                .with_protocol_versions(&[&rustls::version::TLS13])
+                .unwrap()
+                .with_root_certificates(RootCertStore::empty())
+                .with_no_client_auth();
             config
                 .dangerous()
                 .set_certificate_verifier(Arc::new(DummyServerCertVerifier::new().unwrap()));
-            config.alpn_protocols = vec![b"h2".to_vec()];
             config
         };
         let old_server = || {
-            let mut config =
-                rustls::ServerConfig::builder_with_protocol_versions(&[&rustls::version::TLS13])
-                    .with_no_client_auth()
-                    .with_cert_resolver(RustlsDummyCert::new_rustls_cert().unwrap());
-            config.alpn_protocols = vec![b"h2".to_vec()];
-            config
+            rustls::ServerConfig::builder_with_provider(old_provider())
+                .with_protocol_versions(&[&rustls::version::TLS13])
+                .unwrap()
+                .with_no_client_auth()
+                .with_cert_resolver(RustlsDummyCert::new_rustls_cert().unwrap())
         };
 
         assert_eq!(
-            negotiated_group(new_client().await, new_server().await).await,
-            rustls::NamedGroup::X25519MLKEM768
+            handshake_with(new_client().await, new_server().await).await,
+            Some(rustls::NamedGroup::X25519MLKEM768)
         );
-        assert_eq!(
-            negotiated_group(new_client().await, old_server()).await,
-            rustls::NamedGroup::X25519
-        );
-        assert_eq!(
-            negotiated_group(old_client(), new_server().await).await,
-            rustls::NamedGroup::X25519
-        );
+        // No classical fallback: older peers have no group in common with us.
+        assert_eq!(handshake_with(new_client().await, old_server()).await, None);
+        assert_eq!(handshake_with(old_client(), new_server().await).await, None);
     }
 
     #[tokio::test]
