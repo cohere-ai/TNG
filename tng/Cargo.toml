@@ -116,7 +116,7 @@ rats-cert = {path = "../rats-cert", default-features = false, features = ["crypt
 # Perl.
 rustls = {workspace = true, default-features = false, features = ["aws_lc_rs", "fips"]}
 # ML-DSA certificates for RATS-TLS.
-rcgen = {version = "0.14.12", default-features = false, features = ["aws_lc_rs", "fips"]}
+rcgen = {workspace = true, features = ["aws_lc_rs", "fips"]}
 rustls-webpki = {workspace = true, features = ["aws-lc-rs"]}
 socket2 = {workspace = true}
 tokio = {workspace = true, default-features = true, features = ["rt-multi-thread", "time", "process"]}

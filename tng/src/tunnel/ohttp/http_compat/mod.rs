@@ -33,6 +33,9 @@ pub enum Error {
     UnknownHttpBodyFrameType,
     #[error("I/O error")]
     Io(#[from] std::io::Error),
+    // Cohere: added, see `request_parts_from_header`.
+    #[error("the request has more than one Host header")]
+    MultipleHostHeaders,
 }
 
 pub type Res<T> = Result<T, Error>;

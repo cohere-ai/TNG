@@ -509,6 +509,40 @@ mod tests {
     }
 
     #[test]
+    fn request_with_two_host_headers_is_rejected() {
+        use super::super::{
+            decode::{BhttpDecoder, HttpMessage},
+            Error,
+        };
+
+        let encode = |hosts: &[&str]| {
+            let mut builder = Request::builder().method("GET").uri("https://example.com/");
+            for host in hosts {
+                builder = builder.header("host", *host);
+            }
+            let body = StreamBody::new(futures::stream::empty::<
+                Result<Frame<Bytes>, std::convert::Infallible>,
+            >());
+            let mut reader = BhttpEncoder::from_request(builder.body(body).unwrap())
+                .map_err(std::io::Error::other)
+                .into_async_read();
+            let mut bhttp_data = Vec::new();
+            block_on(reader.read_to_end(&mut bhttp_data)).unwrap();
+            block_on(BhttpDecoder::new(futures::io::Cursor::new(bhttp_data)).decode_message())
+        };
+
+        let one = encode(&["example.com"])
+            .unwrap()
+            .into_full_message()
+            .unwrap();
+        assert!(matches!(one, HttpMessage::Request(_)));
+        assert!(matches!(
+            encode(&["example.com", "evil.example"]),
+            Err(Error::MultipleHostHeaders)
+        ));
+    }
+
+    #[test]
     fn header_values_are_trimmed() {
         let (headers, _) = round_trip(&[("x-padded", " \tvalue \t")], vec![]);
         assert_eq!(headers["x-padded"], "value");

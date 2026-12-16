@@ -450,7 +450,9 @@ mod tests {
         .await
     }
 
-    #[tokio::test]
+    // The clock is paused, so the sleeps below take exactly the time they name and the test
+    // doesn't depend on how fast the machine is.
+    #[tokio::test(start_paused = true)]
     async fn test_maybe_cached_invalidations_sent_together_refresh_once() -> Result<()> {
         run_test_with_tokio_runtime(|runtime| async move {
             let call_count = std::sync::Arc::new(std::sync::atomic::AtomicU32::new(0));
