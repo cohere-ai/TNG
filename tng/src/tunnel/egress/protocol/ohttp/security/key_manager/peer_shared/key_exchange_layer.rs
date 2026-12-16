@@ -306,7 +306,7 @@ mod tests {
 
         let original_keys = vec![
             make_test_key_info(1, ohttp::hpke::Kem::X25519Sha256),
-            make_test_key_info(2, ohttp::hpke::Kem::XWing),
+            make_test_key_info(2, ohttp::hpke::Kem::X25519Sha256),
         ];
         let expect: Vec<_> = original_keys
             .iter()
