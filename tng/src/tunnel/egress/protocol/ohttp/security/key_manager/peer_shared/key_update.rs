@@ -2,7 +2,7 @@ pub mod pb {
     include!(concat!(env!("OUT_DIR"), "/tng.ohttp.key_update.rs"));
 }
 
-use anyhow::{anyhow, Context};
+use anyhow::{anyhow, bail, Context};
 use prost_types::Timestamp;
 use std::time::SystemTime;
 use zeroize::Zeroizing;
