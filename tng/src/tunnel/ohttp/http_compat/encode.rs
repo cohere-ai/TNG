@@ -5,15 +5,14 @@
 // Licensed under MIT OR Apache-2.0; used here under the Apache License 2.0.
 //
 // Modified by Cohere:
-// - Adapted to the public API of martinthomson/ohttp's bhttp crate: the `TryFrom` impls on foreign types are
+// - Adapted to upstream bhttp's public API: the `TryFrom` impls on foreign types are
 // -   free functions, and varints are written with `super::write_varint`.
 // - Fixed the encoder stalling after a trailers frame.
 // - Fixed an empty data frame ending the body early.
 // - Header values are trimmed of leading and trailing whitespace.
 // - Tests use `futures::executor::block_on` instead of the `sync-async` crate.
 //
-// Code that Cohere added or changed in behavior is marked with "Cohere:" comments. In them,
-// "upstream" means the inclavare-containers code linked above.
+// Code that Cohere added or changed in behavior is marked with "Cohere:" comments.
 
 use std::{
     pin::Pin,
@@ -31,9 +30,9 @@ use http_body::Body as HttpBody;
 pub(super) fn field_section_from_headers(headers: &HeaderMap) -> FieldSection {
     let mut fields = FieldSection::default();
     for (name, value) in headers {
-        // Cohere: trim the value. Upstream copied it as is, but `HeaderValue` allows leading and
-        // trailing whitespace, which is not part of a field value (RFC 9110 §5.5) and which
-        // martinthomson/ohttp's bhttp decoder rejects.
+        // Cohere: trim the value. Originally, it was copied as is, but `HeaderValue` allows
+        // leading and trailing whitespace, which is not part of a field value (RFC 9110 §5.5)
+        // and which upstream bhttp's decoder rejects.
         fields.put(name.as_str().as_bytes(), value.as_bytes().trim_ascii());
     }
     fields
@@ -212,7 +211,7 @@ where
         let this = self.get_mut();
 
         // Cohere: loops only to re-poll the body after a frame that produces no output, where
-        // upstream returned `Poll::Pending` (see below).
+        // it originally returned `Poll::Pending` (see below).
         loop {
             return match &mut this.state {
                 EncodeState::ControlAndHeaders => {
@@ -257,8 +256,9 @@ where
                                 Ok(data) => {
                                     // Is a data frame
                                     if data.is_empty() {
-                                        // Cohere: skip it. Upstream wrote the empty chunk,
-                                        // which the decoder reads as the end of the body.
+                                        // Cohere: skip it. Originally, the empty chunk was
+                                        // written, which the decoder reads as the end of the
+                                        // body.
                                         continue;
                                     }
                                     let mut chunk_data = Vec::new();
@@ -274,7 +274,7 @@ where
                                             *collected_trailers = Some(trailers);
                                         }
                                         // Cohere: nothing to emit yet, so poll the body again.
-                                        // Upstream returned `Poll::Pending` here, which stalled
+                                        // Originally, this returned `Poll::Pending`, which stalled
                                         // the task, as nothing had arranged a wake-up.
                                         continue;
                                     } else {
