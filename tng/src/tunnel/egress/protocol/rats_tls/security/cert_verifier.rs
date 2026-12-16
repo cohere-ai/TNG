@@ -1,37 +1,21 @@
 use std::sync::Arc;
 
 use anyhow::Result;
-use rustls::{
-    server::{
-        danger::{ClientCertVerified, ClientCertVerifier},
-        WebPkiClientVerifier,
-    },
-    Error,
-};
-use tokio_rustls::rustls::RootCertStore;
+use rustls::{server::danger::ClientCertVerified, Error};
 
 use crate::tunnel::{
     cert_verifier::TngCommonCertVerifier, ra_context::VerifyContextSet,
-    utils::certs::TNG_DUMMY_CERT,
+    utils::rustls_config::RATS_TLS_SIGNATURE_ALGS,
 };
 
 #[derive(Debug)]
 pub struct TngClientCertVerifier {
-    inner: Arc<dyn ClientCertVerifier>,
     pub(crate) common: TngCommonCertVerifier,
 }
 
 impl TngClientCertVerifier {
     pub fn new(verify_ctx: Arc<VerifyContextSet>) -> Result<Self> {
-        let mut cert = TNG_DUMMY_CERT.as_bytes();
-        let certs = rustls_pemfile::certs(&mut cert).collect::<Result<Vec<_>, _>>()?;
-        let mut roots = RootCertStore::empty();
-        roots.add_parsable_certificates(certs);
-        /* The WebPkiServerVerifier requires that the root certs not empty, or it will failed with 'no root trust anchors were provided'. So let's put a dummy cert here as a root cert to make WebPkiServerVerifier happy. */
-        let verifier = WebPkiClientVerifier::builder(Arc::new(roots)).build()?;
-
         Ok(Self {
-            inner: verifier,
             common: TngCommonCertVerifier::new(verify_ctx),
         })
     }
@@ -59,7 +43,7 @@ impl rustls::server::danger::ClientCertVerifier for TngClientCertVerifier {
         cert: &rustls::pki_types::CertificateDer<'_>,
         dss: &rustls::DigitallySignedStruct,
     ) -> std::result::Result<rustls::client::danger::HandshakeSignatureValid, Error> {
-        self.inner.verify_tls12_signature(message, cert, dss)
+        rustls::crypto::verify_tls12_signature(message, cert, dss, &RATS_TLS_SIGNATURE_ALGS)
     }
 
     fn verify_tls13_signature(
@@ -68,10 +52,10 @@ impl rustls::server::danger::ClientCertVerifier for TngClientCertVerifier {
         cert: &rustls::pki_types::CertificateDer<'_>,
         dss: &rustls::DigitallySignedStruct,
     ) -> std::result::Result<rustls::client::danger::HandshakeSignatureValid, Error> {
-        self.inner.verify_tls13_signature(message, cert, dss)
+        rustls::crypto::verify_tls13_signature(message, cert, dss, &RATS_TLS_SIGNATURE_ALGS)
     }
 
     fn supported_verify_schemes(&self) -> Vec<rustls::SignatureScheme> {
-        self.inner.supported_verify_schemes()
+        RATS_TLS_SIGNATURE_ALGS.supported_schemes()
     }
 }

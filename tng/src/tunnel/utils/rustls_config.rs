@@ -1,10 +1,8 @@
-use std::sync::Arc;
+use std::{sync::Arc, time::SystemTime};
 
 use crate::tunnel::ra_context::{RaContext, VerifyContextSet};
 use crate::tunnel::utils::{cert_manager::CertManager, runtime::TokioRuntime};
 use anyhow::{Context as _, Result};
-
-use super::certs::{TNG_DUMMY_CERT, TNG_DUMMY_KEY};
 
 #[allow(unused)]
 pub struct RustlsDummyCert {}
@@ -12,37 +10,54 @@ pub struct RustlsDummyCert {}
 impl RustlsDummyCert {
     #[allow(unused)]
     pub fn new_rustls_cert() -> Result<Arc<rustls::sign::SingleCertAndKey>> {
-        let cert_chain =
-            rustls_pemfile::certs(&mut TNG_DUMMY_CERT.as_bytes()).collect::<Result<Vec<_>, _>>()?;
-        let key_der = rustls_pemfile::private_key(&mut TNG_DUMMY_KEY.as_bytes())?
-            .context("No private key found")?;
-        let crypto_provider = rustls::crypto::CryptoProvider::get_default()
-            .context("rustls crypto provider not installed")?;
-
-        let certified_key =
-            rustls::sign::CertifiedKey::from_der(cert_chain, key_der, crypto_provider)?;
-
+        let (certified_key, _) = new_ml_dsa_cert("TNG Dummy Cert")?;
         Ok(Arc::new(rustls::sign::SingleCertAndKey::from(
             certified_key,
         )))
     }
 }
 
-/// The crypto provider for RATS-TLS: the installed default (aws-lc-rs), offering only the
-/// X25519MLKEM768 key exchange, a post-quantum hybrid of ML-KEM-768 and X25519. Peers without it,
-/// such as TNG 1.9.0 and earlier, can't connect.
+/// The only signature algorithm RATS-TLS accepts, in certificates and handshakes: ML-DSA-65
+/// (FIPS 204), a post-quantum signature.
+pub static RATS_TLS_SIGNATURE_ALGS: rustls::crypto::WebPkiSupportedAlgorithms =
+    rustls::crypto::WebPkiSupportedAlgorithms {
+        all: &[rustls_webpki::aws_lc_rs::ML_DSA_65],
+        mapping: &[(
+            rustls::SignatureScheme::ML_DSA_65,
+            &[rustls_webpki::aws_lc_rs::ML_DSA_65],
+        )],
+    };
+
+/// A new self-signed ML-DSA-65 certificate valid for six hours, with its key and expiry time.
+pub fn new_ml_dsa_cert(common_name: &str) -> Result<(rustls::sign::CertifiedKey, SystemTime)> {
+    let key = rcgen::KeyPair::generate_for(&rcgen::PKCS_ML_DSA_65)?;
+    let mut params = rcgen::CertificateParams::default();
+    params.distinguished_name = rcgen::DistinguishedName::new();
+    params
+        .distinguished_name
+        .push(rcgen::DnType::CommonName, common_name);
+    params.not_before = time::OffsetDateTime::now_utc();
+    params.not_after = params.not_before + time::Duration::hours(6);
+    let cert = params.self_signed(&key)?;
+    let certified_key = rustls::sign::CertifiedKey::from_der(
+        vec![cert.der().clone()],
+        rustls::pki_types::PrivateKeyDer::Pkcs8(key.serialize_der().into()),
+        &*rats_tls_crypto_provider()?,
+    )?;
+    Ok((certified_key, params.not_after.into()))
+}
+
+/// The crypto provider for RATS-TLS: the installed default (aws-lc-rs), with only post-quantum
+/// algorithms, so peers without them, such as TNG 1.10.0 and earlier, can't connect:
 ///
-/// The browser build has no aws-lc, so it offers X25519 only.
+/// - the X25519MLKEM768 key exchange, a hybrid of ML-KEM-768 and X25519;
+/// - [`RATS_TLS_SIGNATURE_ALGS`] for peer signatures.
 fn rats_tls_crypto_provider() -> Result<Arc<rustls::crypto::CryptoProvider>> {
     let default = rustls::crypto::CryptoProvider::get_default()
         .context("rustls crypto provider not installed")?;
     Ok(Arc::new(rustls::crypto::CryptoProvider {
-        kx_groups: vec![
-            #[cfg(unix)]
-            rustls::crypto::aws_lc_rs::kx_group::X25519MLKEM768,
-            #[cfg(wasm)]
-            rustls::crypto::ring::kx_group::X25519,
-        ],
+        kx_groups: vec![rustls::crypto::aws_lc_rs::kx_group::X25519MLKEM768],
+        signature_verification_algorithms: RATS_TLS_SIGNATURE_ALGS,
         ..(**default).clone()
     }))
 }

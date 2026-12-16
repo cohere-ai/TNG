@@ -112,6 +112,9 @@ rats-cert = {path = "../rats-cert", default-features = false, features = ["crypt
 # Native builds use the aws-lc-rs provider (see `main.rs`); aws-lc is C and doesn't build for the
 # browser, so wasm uses ring.
 rustls = {workspace = true, default-features = false, features = ["aws_lc_rs"]}
+# ML-DSA certificates for RATS-TLS.
+rcgen = {version = "0.14.12", default-features = false, features = ["aws_lc_rs"]}
+rustls-webpki = {workspace = true, features = ["aws-lc-rs"]}
 socket2 = {workspace = true}
 tokio = {workspace = true, default-features = true, features = ["rt-multi-thread", "time", "process"]}
 tower-http = {workspace = true, features = ["trace", "set-header", "cors", "compression-br", "compression-gzip", "compression-zstd"]}
@@ -185,7 +188,7 @@ coco-builtin-as-tdx = ["__coco-builtin-as", "rats-cert/coco-builtin-as-tdx"]
 
 # Native TLS through the AWS-LC-FIPS module. It allows only FIPS-approved algorithms, so TLS
 # loses ChaCha20-Poly1305 and plain X25519. Building it needs CMake, Go and Perl.
-fips = ["rustls/fips"]
+fips = ["rustls/fips", "rcgen/fips"]
 
 tokio-console = ["dep:console-subscriber", "tokio/tracing"]
 

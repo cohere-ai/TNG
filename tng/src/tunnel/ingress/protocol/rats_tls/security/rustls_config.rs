@@ -177,7 +177,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn rats_tls_uses_only_the_post_quantum_key_exchange() {
+    async fn rats_tls_uses_only_post_quantum_algorithms() {
         let new_client = || async {
             TlsConfigGenerator::NoRa
                 .get_one_time_rustls_client_config()
@@ -197,9 +197,19 @@ mod tests {
             assert!(new_client().await.fips());
             assert!(new_server().await.fips());
         }
-        // The configs TNG 1.9.0 and earlier build: the ring provider, whose key exchanges are
-        // X25519, P-256 and P-384.
+        // The configs TNG 1.10.0 and earlier build: the ring provider, whose key exchanges are
+        // X25519, P-256 and P-384, and a P-256 certificate.
         let old_provider = || Arc::new(rustls::crypto::ring::default_provider());
+        let p256_cert = |provider: &rustls::crypto::CryptoProvider| {
+            let key = rcgen::KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).unwrap();
+            let cert = rcgen::CertificateParams::default()
+                .self_signed(&key)
+                .unwrap();
+            let key_der = rustls::pki_types::PrivateKeyDer::Pkcs8(key.serialize_der().into());
+            let key =
+                rustls::sign::CertifiedKey::from_der(vec![cert.der().clone()], key_der, provider);
+            Arc::new(rustls::sign::SingleCertAndKey::from(key.unwrap()))
+        };
         let old_client = || {
             let mut config = rustls::ClientConfig::builder_with_provider(old_provider())
                 .with_protocol_versions(&[&rustls::version::TLS13])
@@ -216,7 +226,7 @@ mod tests {
                 .with_protocol_versions(&[&rustls::version::TLS13])
                 .unwrap()
                 .with_no_client_auth()
-                .with_cert_resolver(RustlsDummyCert::new_rustls_cert().unwrap())
+                .with_cert_resolver(p256_cert(&old_provider()))
         };
 
         assert_eq!(
@@ -226,6 +236,10 @@ mod tests {
         // No classical fallback: older peers have no group in common with us.
         assert_eq!(handshake_with(new_client().await, old_server()).await, None);
         assert_eq!(handshake_with(old_client(), new_server().await).await, None);
+        // Nor a classical certificate, even with the post-quantum key exchange.
+        let mut p256_server = new_server().await;
+        p256_server.cert_resolver = p256_cert(p256_server.crypto_provider());
+        assert_eq!(handshake_with(new_client().await, p256_server).await, None);
     }
 
     #[tokio::test]
