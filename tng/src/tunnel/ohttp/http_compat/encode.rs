@@ -209,6 +209,24 @@ where
     /// * `Poll::Pending` - No data is ready yet, but may be in the future
     fn poll_next(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
         let this = self.get_mut();
+        let result = this.poll_encode(cx);
+        // Cohere: any error ends the stream. Originally, only an unknown frame type did, so a
+        // stream polled again after another error went on encoding.
+        if let Poll::Ready(Some(Err(_))) = result {
+            this.state = EncodeState::Done;
+        }
+        result
+    }
+}
+
+impl<T> BhttpEncoder<T>
+where
+    T: HttpBody<Data = Bytes> + Unpin,
+    T::Error: std::error::Error + Send + Sync + 'static,
+{
+    /// The encoding behind [`FuturesStream::poll_next`], which ends the stream on an error.
+    fn poll_encode(&mut self, cx: &mut Context<'_>) -> Poll<Option<Res<Vec<u8>>>> {
+        let this = self;
 
         // Cohere: loops only to re-poll the body after a frame that produces no output, where
         // it originally returned `Poll::Pending` (see below).
@@ -279,7 +297,6 @@ where
                                         continue;
                                     } else {
                                         // For unknown frame types, report an invalid data error.
-                                        this.state = EncodeState::Done;
                                         Poll::Ready(Some(Err(Error::UnknownHttpBodyFrameType)))
                                     }
                                 }
@@ -540,6 +557,26 @@ mod tests {
             encode(&["example.com", "evil.example"]),
             Err(Error::MultipleHostHeaders)
         ));
+    }
+
+    #[test]
+    fn the_stream_ends_after_a_body_error() {
+        use futures::StreamExt as _;
+
+        let frames: Vec<Result<Frame<Bytes>, std::io::Error>> = vec![
+            Ok(Frame::data(Bytes::from_static(b"before"))),
+            Err(std::io::Error::other("body failed")),
+            Ok(Frame::data(Bytes::from_static(b"after"))),
+        ];
+        let response = Response::builder()
+            .status(200)
+            .body(StreamBody::new(futures::stream::iter(frames)))
+            .unwrap();
+        let items: Vec<_> = block_on(BhttpEncoder::from_response(response).collect());
+        // Headers, the first chunk, then the error, and nothing after it.
+        assert_eq!(items.len(), 3);
+        assert!(items[..2].iter().all(Result::is_ok));
+        assert!(matches!(items[2], Err(super::super::Error::Io(_))));
     }
 
     #[test]
