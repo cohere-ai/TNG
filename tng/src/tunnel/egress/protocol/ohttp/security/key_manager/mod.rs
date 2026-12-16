@@ -33,7 +33,7 @@ pub(crate) fn symmetric_suites() -> Vec<ohttp::SymmetricSuite> {
 /// The random seed that a key pair is derived from, with HPKE's DeriveKeyPair (RFC 9180).
 ///
 /// The seed is as secret as the private key: it is zeroized on drop, never printed, and only
-/// sent to peers over the attested channel. 32 bytes is Nsk for both X25519 and X-Wing.
+/// sent to peers over the attested channel. 32 bytes is Nsk for X25519.
 #[derive(Clone)]
 pub struct KeySeed(Arc<Zeroizing<[u8; KeySeed::LEN]>>);
 

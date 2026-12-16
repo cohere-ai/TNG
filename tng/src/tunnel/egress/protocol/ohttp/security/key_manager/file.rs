@@ -17,7 +17,7 @@ use crate::{
     tunnel::{
         egress::protocol::ohttp::security::key_manager::{
             callback_manager::{CallbackManager, KeyChangeCallback, KeyChangeEvent},
-            symmetric_suites, KeyInfo, KeyManager, KeySeed, KeyStatus, KEMS,
+            symmetric_suites, KeyInfo, KeyManager, KeySeed, KeyStatus,
         },
         ohttp::key_config::{KeyConfigExtend, PublicKeyData},
         utils::{file_watcher::FileWatcher, runtime::supervised_task::SupervisedTaskResult},
@@ -107,15 +107,12 @@ impl Drop for KeyFileEntry {
 enum KeyFileKem {
     #[serde(rename = "x25519_sha256")]
     X25519Sha256,
-    #[serde(rename = "x_wing")]
-    XWing,
 }
 
 impl From<KeyFileKem> for Kem {
     fn from(kem: KeyFileKem) -> Self {
         match kem {
             KeyFileKem::X25519Sha256 => Kem::X25519Sha256,
-            KeyFileKem::XWing => Kem::XWing,
         }
     }
 }
@@ -268,9 +265,6 @@ impl FileBasedKeyManager {
                 let key_id =
                     u8::try_from(index).map_err(|_| anyhow!("the key file has over 256 keys"))?;
                 let kem = Kem::from(entry.kem);
-                if !KEMS.contains(&kem) {
-                    bail!("key {index}: KEM {kem:?} is not supported");
-                }
 
                 let mut bytes = Zeroizing::new([0u8; KeySeed::LEN]);
                 hex::decode_to_slice(entry.seed.trim(), bytes.as_mut()).map_err(|_| {
@@ -407,7 +401,6 @@ mod tests {
                 key_file(&[("x25519_sha256", SEED_2), ("x25519_sha256", SEED_2)]),
             ),
             ("short seed", key_file(&[("x25519_sha256", short)])),
-            ("unsupported KEM", key_file(&[("x_wing", SEED_2)])),
             ("unknown KEM", key_file(&[("p256", SEED_2)])),
             (
                 "not JSON",
