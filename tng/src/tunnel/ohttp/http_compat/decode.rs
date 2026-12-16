@@ -249,6 +249,11 @@ fn request_parts_from_header(header: Header) -> Res<request::Parts> {
 
     // Convert field section to headers
     let headers = headers_from_field_section(&header)?;
+    // Cohere: keeping repeated headers (below) would forward every Host header, and a request
+    // with more than one is invalid (RFC 9112, Section 3.2) and can confuse routing.
+    if headers.get_all(http::header::HOST).iter().nth(1).is_some() {
+        return Err(Error::MultipleHostHeaders);
+    }
 
     // Set URI
     let uri = {

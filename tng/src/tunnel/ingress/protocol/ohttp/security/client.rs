@@ -66,13 +66,26 @@ const KEY_CONFIG_IDLE_TIMEOUT: Duration = Duration::from_secs(60 * 60);
 const KEM_PREFERENCE: [ohttp::hpke::Kem; 2] =
     [ohttp::hpke::Kem::XWing, ohttp::hpke::Kem::X25519Sha256];
 
+/// Whether this ingress encrypts to `config`. The OHTTP client always uses a config's first
+/// symmetric suite, and AES-128-GCM isn't accepted.
+fn is_usable(config: &ohttp::KeyConfig) -> bool {
+    config
+        .symmetric()
+        .first()
+        .is_some_and(|suite| suite.aead() != ohttp::hpke::Aead::Aes128Gcm)
+}
+
 /// Picks the server key config to encrypt to: the first KEM in [`KEM_PREFERENCE`] that the
-/// server offers, or else the server's first config.
+/// server offers, or else the server's first config. Configs that fail [`is_usable`] are skipped.
 fn select_key_config(key_configs: &[ohttp::KeyConfig]) -> Option<&ohttp::KeyConfig> {
     KEM_PREFERENCE
         .iter()
-        .find_map(|kem| key_configs.iter().find(|config| config.kem() == *kem))
-        .or_else(|| key_configs.first())
+        .find_map(|kem| {
+            key_configs
+                .iter()
+                .find(|config| config.kem() == *kem && is_usable(config))
+        })
+        .or_else(|| key_configs.iter().find(|config| is_usable(config)))
 }
 
 pub struct OHttpClient {
@@ -336,9 +349,19 @@ impl OHttpClientInner {
             self.refresh_before_expiry,
         );
 
+        let server_key_config_list = KeyConfig::decode_list(&verified.encoded_key_config_list)?;
+        if !server_key_config_list
+            .iter()
+            .any(|config| config.kem() == ohttp::hpke::Kem::XWing)
+        {
+            tracing::warn!(
+                base_url = %self.base_url,
+                "The egress offers no X-Wing key, so requests use classical X25519"
+            );
+        }
         Ok((
             KeyStoreValue {
-                server_key_config_list: KeyConfig::decode_list(&verified.encoded_key_config_list)?,
+                server_key_config_list,
                 server_attestation_result: verified.attestation,
             },
             expire,
@@ -364,6 +387,8 @@ impl OHttpClientInner {
 
         tracing::debug!(
             public_key = ?key_config.public_key_data(),
+            kem = ?key_config.kem(),
+            aead = ?key_config.symmetric().first().map(|suite| suite.aead()),
             "Encrypting request with HPKE key"
         );
 
@@ -621,6 +646,29 @@ mod tests {
         // A KEM outside the preference list is still used if it is all the server offers.
         assert_eq!(select_key_config(&[p256]).unwrap().kem(), Kem::P256Sha256);
         assert!(select_key_config(&[]).is_none());
+    }
+
+    #[test]
+    fn select_key_config_skips_configs_that_would_use_aes_128_gcm() {
+        use ohttp::hpke::{Aead, Kdf, Kem};
+        let config = |key_id, kem, aeads: &[Aead]| {
+            let suites = aeads
+                .iter()
+                .map(|&aead| ohttp::SymmetricSuite::new(Kdf::HkdfSha256, aead))
+                .collect();
+            ohttp::KeyConfig::new(key_id, kem, suites).unwrap()
+        };
+        let x_wing_aes_128 = config(0, Kem::XWing, &[Aead::Aes128Gcm, Aead::Aes256Gcm]);
+        let x25519 = config(1, Kem::X25519Sha256, &[Aead::ChaCha20Poly1305]);
+        let x25519_aes_128 = config(2, Kem::X25519Sha256, &[Aead::Aes128Gcm]);
+
+        assert_eq!(
+            select_key_config(&[x_wing_aes_128.clone(), x25519])
+                .unwrap()
+                .key_id(),
+            1
+        );
+        assert!(select_key_config(&[x_wing_aes_128, x25519_aes_128]).is_none());
     }
 
     #[test]

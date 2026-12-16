@@ -9,7 +9,7 @@ use crate::{error::TngError, tunnel::ohttp::key_config::KeyConfigExtend};
 use std::sync::Arc;
 use std::time::SystemTime;
 
-use anyhow::{anyhow, Result};
+use anyhow::{anyhow, bail, Result};
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use ohttp::hpke::{Aead, Kdf, Kem};
@@ -42,17 +42,27 @@ pub struct KeySeed(Arc<Zeroizing<[u8; KeySeed::LEN]>>);
 impl KeySeed {
     pub const LEN: usize = 32;
 
+    // Both constructors write the seed straight into its final heap allocation. Building it on
+    // the stack and moving it in would leave a copy behind that `Zeroizing` never wipes.
+
     fn generate() -> Result<Self, TngError> {
-        let mut seed = Zeroizing::new([0u8; Self::LEN]);
-        getrandom::fill(seed.as_mut()).map_err(|e| TngError::GenerateKeyFailed(anyhow!("{e}")))?;
-        Ok(Self(Arc::new(seed)))
+        let mut seed = Arc::new(Zeroizing::new([0u8; Self::LEN]));
+        // The Arc is new, so `make_mut` writes in place rather than cloning.
+        getrandom::fill(Arc::make_mut(&mut seed).as_mut())
+            .map_err(|e| TngError::GenerateKeyFailed(anyhow!("{e}")))?;
+        Ok(Self(seed))
     }
 
     pub fn from_bytes(bytes: &[u8]) -> Result<Self> {
-        let seed: [u8; Self::LEN] = bytes
-            .try_into()
-            .map_err(|_| anyhow!("key seed must be {} bytes, got {}", Self::LEN, bytes.len()))?;
-        Ok(Self(Arc::new(Zeroizing::new(seed))))
+        if bytes.len() != Self::LEN {
+            bail!("key seed must be {} bytes, got {}", Self::LEN, bytes.len());
+        }
+        if bytes.iter().all(|&b| b == 0) {
+            bail!("key seed is all zeros");
+        }
+        let mut seed = Arc::new(Zeroizing::new([0u8; Self::LEN]));
+        Arc::make_mut(&mut seed).copy_from_slice(bytes);
+        Ok(Self(seed))
     }
 
     pub fn as_bytes(&self) -> &[u8] {
