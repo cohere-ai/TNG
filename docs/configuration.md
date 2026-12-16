@@ -1221,7 +1221,7 @@ Example:
 TNG supports multiple OHTTP key management strategies. When keys are not provided via external mechanisms, TNG defaults to the **`self_generated` mode**, where each TNG instance independently generates its own HPKE key pair and automatically rotates it.
 
 In this mode, TNG will:
-- Automatically generate two key pairs at startup, one X25519 and one X-Wing (ML-KEM-768 combined with X25519, which stays secure as long as either holds). Both are advertised, X-Wing first. TNG's ingress uses X-Wing when it is offered, and clients that only support X25519, including TNG ingresses up to 1.9.0, use the X25519 key.
+- Automatically generate two key pairs at startup, one X25519 and one X-Wing (ML-KEM-768 combined with X25519, which stays secure as long as either holds). Both are advertised, X-Wing first. TNG's ingress uses X-Wing when it is offered, and clients that only support X25519, including TNG ingresses up to 1.10.0, use the X25519 key.
 - Periodically generate new keys while retaining old keys for a certain period (to handle delayed requests)
 - Ensure that at least one active key is always available to decrypt client requests
 
@@ -1311,7 +1311,7 @@ The file is JSON with a `keys` list. Each entry gives a KEM and a seed: 32 rando
 }
 ```
 
-- **`kem`** (`string`): The key's KEM: `x25519_sha256` (X25519) or `x_wing` (X-Wing). TNG's ingress uses X-Wing when it is offered. Clients that only support X25519, including TNG ingresses up to 1.9.0, need an `x25519_sha256` key, so keep one listed while they remain.
+- **`kem`** (`string`): The key's KEM: `x25519_sha256` (X25519) or `x_wing` (X-Wing). TNG's ingress uses X-Wing when it is offered. Clients that only support X25519, including TNG ingresses up to 1.10.0, need an `x25519_sha256` key, so keep one listed while they remain.
 - **`seed`** (`string`): The seed TNG derives the key pair from, with HPKE's `DeriveKeyPair` (RFC 9180). It is as secret as the private key.
 
 Each key's ID is its position in the list, starting at 0. The list must not be empty. Every seed must be different: RFC 9180 forbids deriving two keys from the same seed, and TNG rejects a file that repeats one.
