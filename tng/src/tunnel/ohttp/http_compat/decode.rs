@@ -5,12 +5,13 @@
 // Licensed under MIT OR Apache-2.0; used here under the Apache License 2.0.
 //
 // Modified by Cohere:
-// - Adapted to upstream bhttp's public API: the `TryFrom` impls on foreign types are
+// - Adapted to the public API of martinthomson/ohttp's bhttp crate: the `TryFrom` impls on foreign types are
 // -   free functions, and `DecodeResult::reader_ref` is removed.
 // - Fixed repeated headers being dropped on decode.
 // - Tests use `futures::executor::block_on` instead of the `sync-async` crate.
 //
-// Code that Cohere added or changed in behavior is marked with "Cohere:" comments.
+// Code that Cohere added or changed in behavior is marked with "Cohere:" comments. In them,
+// "upstream" means the inclavare-containers code linked above.
 
 use std::{
     pin::Pin,
@@ -290,8 +291,9 @@ fn request_parts_from_header(header: Header) -> Res<request::Parts> {
     };
     builder = builder.uri(uri);
 
-    // Cohere: set the whole map. Iterating a `HeaderMap` yields no name for a header's 2nd+
-    // value, so the original loop dropped repeated headers.
+    // Cohere: set the whole map. Upstream looped over the `HeaderMap` and skipped entries
+    // without a name, but iterating a `HeaderMap` yields no name for a header's 2nd+ value, so
+    // repeated headers such as `Set-Cookie` lost all but their first value.
     let mut parts = builder.body(())?.into_parts().0;
     parts.headers = headers;
     Ok(parts)
@@ -306,7 +308,8 @@ fn response_parts_from_header(header: Header) -> Res<response::Parts> {
         builder = builder.status(status.code());
     }
 
-    // Cohere: set the whole map, which keeps repeated headers (see `request_parts_from_header`).
+    // Cohere: set the whole map. Upstream's loop dropped repeated headers here too (see
+    // `request_parts_from_header`).
     let mut parts = builder.body(())?.into_parts().0;
     parts.headers = headers_from_field_section(&header)?;
     Ok(parts)
