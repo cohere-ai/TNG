@@ -14,6 +14,21 @@ use jsonwebtoken::{decode, decode_header, jwk, Algorithm, DecodingKey, Header, V
 use reqwest::Url;
 use rustls_pki_types::pem::PemObject;
 use rustls_pki_types::{CertificateDer, TrustAnchor, UnixTime};
+// aws-lc-rs on native, ring in the browser, where aws-lc doesn't build.
+#[cfg(not(all(
+    target_arch = "wasm32",
+    target_vendor = "unknown",
+    target_os = "unknown"
+)))]
+use rustls_webpki::aws_lc_rs::{
+    ECDSA_P256_SHA256, ECDSA_P256_SHA384, ECDSA_P384_SHA256, ECDSA_P384_SHA384,
+    RSA_PKCS1_2048_8192_SHA256, RSA_PKCS1_2048_8192_SHA384, RSA_PKCS1_2048_8192_SHA512,
+};
+#[cfg(all(
+    target_arch = "wasm32",
+    target_vendor = "unknown",
+    target_os = "unknown"
+))]
 use rustls_webpki::ring::{
     ECDSA_P256_SHA256, ECDSA_P256_SHA384, ECDSA_P384_SHA256, ECDSA_P384_SHA384,
     RSA_PKCS1_2048_8192_SHA256, RSA_PKCS1_2048_8192_SHA384, RSA_PKCS1_2048_8192_SHA512,
@@ -319,7 +334,7 @@ impl JwkAttestationTokenVerifier {
             intermediates.push(CertificateDer::from(der));
         }
 
-        // Use ring signature algorithms
+        // Use the signature algorithms imported above
         let supported_algs = &[
             ECDSA_P256_SHA256,
             ECDSA_P256_SHA384,

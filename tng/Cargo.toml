@@ -72,7 +72,7 @@ rand = {workspace = true}
 rand_chacha = {workspace = true}
 regex = {workspace = true}
 reqwest = {workspace = true, features = ["stream"]}
-rustls = {workspace = true, default-features = false, features = ["logging", "std", "tls12", "ring", "brotli"]}
+rustls = {workspace = true, default-features = false, features = ["logging", "std", "tls12", "brotli"]}
 rustls-pemfile = {workspace = true}
 scopeguard = {workspace = true}
 serde = {workspace = true, features = ["rc"]}
@@ -90,7 +90,7 @@ tempfile = {workspace = true}
 thiserror = {workspace = true}
 time = {workspace = true}
 tokio-graceful = {workspace = true}
-tokio-rustls = {workspace = true, default-features = false, features = ["logging", "tls12", "ring"]}
+tokio-rustls = {workspace = true, default-features = false, features = ["logging", "tls12"]}
 tokio-util = {workspace = true, features = ["compat"]}
 tonic = {workspace = true, optional = true}
 tower = {workspace = true, features = ["util"]}
@@ -124,6 +124,7 @@ ws_stream_tungstenite = {workspace = true}
 axum = {workspace = true, default-features = false, features = ["json"]}# to disable mio
 rats-cert = {path = "../rats-cert", default-features = false, features = ["crypto-rustcrypto", "verifier-coco", "verifier-ita"]}
 ring = {workspace = true, features = ["wasm32_unknown_unknown_js"]}
+rustls = {workspace = true, default-features = false, features = ["ring"]}
 rustls-pki-types = {version = "*", features = ["web"]}
 serde-wasm-bindgen = {workspace = true}
 tokio = {workspace = true, default-features = false}
