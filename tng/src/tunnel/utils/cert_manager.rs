@@ -42,7 +42,7 @@ impl CertManager {
     async fn fetch_new_cert(attest_ctx: &AttestContext) -> Result<(AttestedKey, Expire)> {
         tracing::debug!("Generate new rats-tls key-carrier certificate");
 
-        let (certified_key, not_after) = new_ml_dsa_cert("TNG")?;
+        let (certified_key, not_after) = new_ml_dsa_cert("TNG", time::Duration::hours(6))?;
 
         let spki = spki_from_certified_key(&certified_key)?;
         let (prepared, prepared_expire) = attest_ctx

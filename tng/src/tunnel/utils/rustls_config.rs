@@ -11,12 +11,18 @@ use anyhow::Result;
 pub struct RustlsDummyCert {}
 
 impl RustlsDummyCert {
+    /// The certificate of endpoints that don't attest: one per process, made on first use. Their
+    /// peers don't check it, so it is long-lived, like the fixed P-256 certificate it replaces.
     #[allow(unused)]
     pub fn new_rustls_cert() -> Result<Arc<rustls::sign::SingleCertAndKey>> {
-        let (certified_key, _) = new_ml_dsa_cert("TNG Dummy Cert")?;
-        Ok(Arc::new(rustls::sign::SingleCertAndKey::from(
-            certified_key,
-        )))
+        static CERT: LazyLock<Result<Arc<rustls::sign::SingleCertAndKey>, String>> =
+            LazyLock::new(|| {
+                let (certified_key, _) =
+                    new_ml_dsa_cert("TNG Dummy Cert", time::Duration::days(365 * 100))
+                        .map_err(|e| format!("{e:#}"))?;
+                Ok(Arc::new(certified_key.into()))
+            });
+        CERT.clone().map_err(anyhow::Error::msg)
     }
 }
 
@@ -33,8 +39,11 @@ pub static RATS_TLS_SIGNATURE_ALGS: rustls::crypto::WebPkiSupportedAlgorithms =
         )],
     };
 
-/// A new self-signed ML-DSA-65 certificate valid for six hours, with its key and expiry time.
-pub fn new_ml_dsa_cert(common_name: &str) -> Result<(rustls::sign::CertifiedKey, SystemTime)> {
+/// A new self-signed ML-DSA-65 certificate valid for `valid_for`, with its key and expiry time.
+pub fn new_ml_dsa_cert(
+    common_name: &str,
+    valid_for: time::Duration,
+) -> Result<(rustls::sign::CertifiedKey, SystemTime)> {
     let key = rcgen::KeyPair::generate_for(&rcgen::PKCS_ML_DSA_65)?;
     let mut params = rcgen::CertificateParams::default();
     params.distinguished_name = rcgen::DistinguishedName::new();
@@ -42,7 +51,7 @@ pub fn new_ml_dsa_cert(common_name: &str) -> Result<(rustls::sign::CertifiedKey,
         .distinguished_name
         .push(rcgen::DnType::CommonName, common_name);
     params.not_before = time::OffsetDateTime::now_utc();
-    params.not_after = params.not_before + time::Duration::hours(6);
+    params.not_after = params.not_before + valid_for;
     let cert = params.self_signed(&key)?;
     let certified_key = rustls::sign::CertifiedKey::from_der(
         vec![cert.der().clone()],
@@ -121,5 +130,25 @@ impl TlsConfigGenerator {
             ),
             RaContext::NoRa => Self::NoRa,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn dummy_cert_is_made_once_per_process() {
+        let first = RustlsDummyCert::new_rustls_cert().unwrap();
+        let second = RustlsDummyCert::new_rustls_cert().unwrap();
+        assert!(Arc::ptr_eq(&first, &second));
+    }
+
+    #[test]
+    fn ml_dsa_cert_expires_after_valid_for() {
+        let before = SystemTime::now();
+        let (_, not_after) = new_ml_dsa_cert("test", time::Duration::days(365 * 100)).unwrap();
+        let ninety_nine_years = std::time::Duration::from_secs(99 * 365 * 24 * 3600);
+        assert!(not_after > before + ninety_nine_years);
     }
 }
