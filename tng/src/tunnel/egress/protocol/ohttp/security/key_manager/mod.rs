@@ -187,3 +187,25 @@ pub trait KeyManager: Send + Sync {
     /// The callback receives a reference to the updated `KeyInfo`.
     async fn register_callback(&self, callback: KeyChangeCallback);
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// An egress key decrypts a request sealed with AES-128-GCM.
+    #[test]
+    fn keys_open_aes_128_gcm_requests() {
+        let (seed, key) = generate_key(1, Kem::XWing).unwrap();
+        // The sender's copy of the key, offering only AES-128-GCM.
+        let aes_128 = ohttp::SymmetricSuite::new(Kdf::HkdfSha256, ohttp::hpke::Aead::Aes128Gcm);
+        let mut sender_key = seed
+            .derive_key_config(1, Kem::XWing, vec![aes_128])
+            .unwrap();
+        let sender = ohttp::ClientRequest::from_config(&mut sender_key).unwrap();
+        let (request, _) = sender.encapsulate(b"hello").unwrap();
+        ohttp::Server::new(key)
+            .unwrap()
+            .decapsulate(&request)
+            .unwrap();
+    }
+}
