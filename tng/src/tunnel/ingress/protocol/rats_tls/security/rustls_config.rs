@@ -223,7 +223,7 @@ mod tests {
     /// AES-128-GCM. Each failing case changes one of them on one end.
     #[tokio::test]
     async fn rats_tls_accepts_only_post_quantum_peers() {
-        use rustls::crypto::aws_lc_rs::{cipher_suite, default_provider, kx_group};
+        use rustls::crypto::aws_lc_rs::{cipher_suite, kx_group};
         use rustls::crypto::CryptoProvider;
 
         // The key exchanges of TNG 1.10.0 and earlier.
@@ -233,7 +233,7 @@ mod tests {
         };
         let aes_128_only = || CryptoProvider {
             cipher_suites: vec![cipher_suite::TLS13_AES_128_GCM_SHA256],
-            ..default_provider()
+            ..post_quantum()
         };
 
         assert_eq!(
