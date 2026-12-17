@@ -76,16 +76,14 @@ fn is_usable(config: &ohttp::KeyConfig) -> bool {
 }
 
 /// Picks the server key config to encrypt to: the first KEM in [`KEM_PREFERENCE`] that the
-/// server offers, or else the server's first config. Configs that fail [`is_usable`] are skipped.
+/// server offers. Configs that fail [`is_usable`] are skipped, and so are KEMs outside the list,
+/// which TNG egresses never offer.
 fn select_key_config(key_configs: &[ohttp::KeyConfig]) -> Option<&ohttp::KeyConfig> {
-    KEM_PREFERENCE
-        .iter()
-        .find_map(|kem| {
-            key_configs
-                .iter()
-                .find(|config| config.kem() == *kem && is_usable(config))
-        })
-        .or_else(|| key_configs.iter().find(|config| is_usable(config)))
+    KEM_PREFERENCE.iter().find_map(|kem| {
+        key_configs
+            .iter()
+            .find(|config| config.kem() == *kem && is_usable(config))
+    })
 }
 
 pub struct OHttpClient {
@@ -350,13 +348,12 @@ impl OHttpClientInner {
         );
 
         let server_key_config_list = KeyConfig::decode_list(&verified.encoded_key_config_list)?;
-        if !server_key_config_list
-            .iter()
-            .any(|config| config.kem() == ohttp::hpke::Kem::XWing)
+        if select_key_config(&server_key_config_list)
+            .is_some_and(|config| config.kem() != ohttp::hpke::Kem::XWing)
         {
             tracing::warn!(
                 base_url = %self.base_url,
-                "The egress offers no X-Wing key, so requests use classical X25519"
+                "The egress offers no usable X-Wing key, so requests use classical X25519"
             );
         }
         Ok((
@@ -630,8 +627,8 @@ mod tests {
         assert_eq!(selected(&[x_wing, x25519.clone()]), Some(1));
         assert_eq!(selected(&[p256.clone(), x25519.clone()]), Some(0));
         assert_eq!(selected(&[x_wing_aes_128.clone(), x25519]), Some(0));
-        // A KEM outside the preference list is still used if it is all the server offers.
-        assert_eq!(selected(&[p256]), Some(2));
+        // A KEM outside the preference list is never used.
+        assert_eq!(selected(&[p256]), None);
         assert_eq!(selected(&[x_wing_aes_128]), None);
         assert_eq!(selected(&[]), None);
     }
