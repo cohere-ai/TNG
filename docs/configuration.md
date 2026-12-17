@@ -1573,6 +1573,13 @@ In TNG, we provide the following Metrics:
         <td><a href="#metric_labels">Service labels</a></td>
         <td>Startup attestation self-check failed (1) or passed (0). Not recorded when the check is disabled.</td>
     </tr>
+    <tr>
+        <td>egress</td>
+        <td><code>tng_ohttp_requests_total</code></td>
+        <td>Counter</td>
+        <td><a href="#metric_labels">Service labels</a>, <code>kem</code> (<code>x_wing</code>, <code>x25519_sha256</code> or <code>other</code>) and <code>aead</code> (<code>chacha20_poly1305</code>, <code>aes_256_gcm</code> or <code>other</code>)</td>
+        <td>Total number of OHTTP requests the egress decrypted, by the KEM and AEAD the client sealed with</td>
+    </tr>
 </table>
 
 <span id="metric_labels">Export labels for ingress/egress</span> are as follows:

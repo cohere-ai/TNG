@@ -40,6 +40,8 @@ pub struct ServiceMetrics {
     tx_bytes_total: AttributedCounter<Counter<u64>, u64>,
     rx_bytes_total: AttributedCounter<Counter<u64>, u64>,
     attestation: AttestationMetrics,
+    #[cfg(feature = "__egress-common")]
+    ohttp: OhttpMetrics,
 }
 
 impl ServiceMetrics {
@@ -87,6 +89,8 @@ impl ServiceMetrics {
             .with_attributes(attributes.clone());
         rx_bytes_total.add(0);
 
+        #[cfg(feature = "__egress-common")]
+        let ohttp = OhttpMetrics::new(&meter, attributes.clone());
         let attestation = AttestationMetrics::new(&meter, attributes);
 
         Self {
@@ -96,6 +100,8 @@ impl ServiceMetrics {
             tx_bytes_total,
             rx_bytes_total,
             attestation,
+            #[cfg(feature = "__egress-common")]
+            ohttp,
         }
     }
 
@@ -122,6 +128,77 @@ impl ServiceMetrics {
 
     pub fn attestation(&self) -> AttestationMetrics {
         self.attestation.clone()
+    }
+
+    #[cfg(feature = "__egress-common")]
+    pub fn ohttp(&self) -> OhttpMetrics {
+        self.ohttp.clone()
+    }
+}
+
+/// Counts the OHTTP requests an egress decrypts, by KEM and AEAD, so that the share of
+/// post-quantum (X-Wing) traffic can be seen.
+#[cfg(feature = "__egress-common")]
+#[derive(Debug, Clone)]
+pub struct OhttpMetrics {
+    requests: Counter<u64>,
+    attributes: Arc<IndexMap<String, String>>,
+}
+
+#[cfg(feature = "__egress-common")]
+impl OhttpMetrics {
+    #[cfg(test)]
+    pub(crate) fn noop() -> Self {
+        let provider =
+            crate::observability::metric::simple_exporter::noop::NoopMeterProvider::new();
+        Self::new(&provider.meter("tng"), Arc::new(IndexMap::new()))
+    }
+
+    fn new(
+        meter: &opentelemetry::metrics::Meter,
+        attributes: Arc<IndexMap<String, String>>,
+    ) -> Self {
+        Self {
+            requests: meter
+                .u64_counter("tng_ohttp_requests_total")
+                .with_description("Total number of OHTTP requests decrypted, by KEM and AEAD")
+                .build(),
+            attributes,
+        }
+    }
+
+    /// Records a decrypted request, with the KEM and AEAD IDs from its OHTTP header.
+    pub fn record_request(&self, kem: u16, aead: u16) {
+        let mut attributes = self
+            .attributes
+            .iter()
+            .map(|(key, value)| opentelemetry::KeyValue::new(key.clone(), value.clone()))
+            .collect::<Vec<_>>();
+        attributes.push(opentelemetry::KeyValue::new("kem", kem_label(kem)));
+        attributes.push(opentelemetry::KeyValue::new("aead", aead_label(aead)));
+        self.requests.add(1, &attributes);
+    }
+}
+
+/// Labels a KEM ID. IDs TNG doesn't offer share one label, so a client can't add labels.
+#[cfg(feature = "__egress-common")]
+fn kem_label(id: u16) -> &'static str {
+    use ohttp::hpke::Kem;
+    match Kem::try_from(id) {
+        Ok(Kem::XWing) => "x_wing",
+        Ok(Kem::X25519Sha256) => "x25519_sha256",
+        _ => "other",
+    }
+}
+
+/// Labels an AEAD ID, like [`kem_label`].
+#[cfg(feature = "__egress-common")]
+fn aead_label(id: u16) -> &'static str {
+    use ohttp::hpke::Aead;
+    match Aead::try_from(id) {
+        Ok(Aead::ChaCha20Poly1305) => "chacha20_poly1305",
+        Ok(Aead::Aes256Gcm) => "aes_256_gcm",
+        _ => "other",
     }
 }
 
@@ -159,5 +236,21 @@ impl Drop for ActiveConnectionCounter {
             self.cx_failed.add(1);
         }
         self.cx_active.add(-1);
+    }
+}
+
+#[cfg(all(test, feature = "__egress-common"))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ohttp_labels_name_only_the_algorithms_tng_offers() {
+        assert_eq!(kem_label(0x647A), "x_wing");
+        assert_eq!(kem_label(0x0020), "x25519_sha256");
+        assert_eq!(kem_label(0x0010), "other"); // P-256
+        assert_eq!(kem_label(0xFFFF), "other");
+        assert_eq!(aead_label(0x0003), "chacha20_poly1305");
+        assert_eq!(aead_label(0x0002), "aes_256_gcm");
+        assert_eq!(aead_label(0x0001), "other"); // AES-128-GCM
     }
 }
