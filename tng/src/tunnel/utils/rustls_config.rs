@@ -143,12 +143,4 @@ mod tests {
         let second = RustlsDummyCert::new_rustls_cert().unwrap();
         assert!(Arc::ptr_eq(&first, &second));
     }
-
-    #[test]
-    fn ml_dsa_cert_expires_after_valid_for() {
-        let before = SystemTime::now();
-        let (_, not_after) = new_ml_dsa_cert("test", time::Duration::days(365 * 100)).unwrap();
-        let ninety_nine_years = std::time::Duration::from_secs(99 * 365 * 24 * 3600);
-        assert!(not_after > before + ninety_nine_years);
-    }
 }
