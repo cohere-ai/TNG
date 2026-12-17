@@ -199,8 +199,6 @@ impl<
                                         expire = Expire::NoExpire;
                                     }
                                     Ok(()) = invalidator_rx.changed() => { // Only error when sender is dropped
-                                        // Let a burst of invalidations, such as one per key of a
-                                        // rotation, become a single refresh.
                                         tokio_time::sleep(INVALIDATE_DEBOUNCE).await;
                                         let _ = invalidator_rx.borrow_and_update(); // consume the change
                                     }
