@@ -20,19 +20,13 @@ use rustls_pki_types::{CertificateDer, TrustAnchor, UnixTime};
     target_vendor = "unknown",
     target_os = "unknown"
 )))]
-use rustls_webpki::aws_lc_rs::{
-    ECDSA_P256_SHA256, ECDSA_P256_SHA384, ECDSA_P384_SHA256, ECDSA_P384_SHA384,
-    RSA_PKCS1_2048_8192_SHA256, RSA_PKCS1_2048_8192_SHA384, RSA_PKCS1_2048_8192_SHA512,
-};
+use rustls_webpki::aws_lc_rs as webpki_algs;
 #[cfg(all(
     target_arch = "wasm32",
     target_vendor = "unknown",
     target_os = "unknown"
 ))]
-use rustls_webpki::ring::{
-    ECDSA_P256_SHA256, ECDSA_P256_SHA384, ECDSA_P384_SHA256, ECDSA_P384_SHA384,
-    RSA_PKCS1_2048_8192_SHA256, RSA_PKCS1_2048_8192_SHA384, RSA_PKCS1_2048_8192_SHA512,
-};
+use rustls_webpki::ring as webpki_algs;
 use rustls_webpki::{EndEntityCert, ALL_VERIFICATION_ALGS};
 use serde::Deserialize;
 use serde_json::Value;
@@ -42,6 +36,10 @@ use std::str::FromStr;
 #[cfg(unix)]
 use std::time::Duration;
 use thiserror::Error;
+use webpki_algs::{
+    ECDSA_P256_SHA256, ECDSA_P256_SHA384, ECDSA_P384_SHA256, ECDSA_P384_SHA384,
+    RSA_PKCS1_2048_8192_SHA256, RSA_PKCS1_2048_8192_SHA384, RSA_PKCS1_2048_8192_SHA512,
+};
 use x509_cert::der::{Decode, DecodePem, Encode};
 use x509_cert::Certificate;
 
@@ -334,7 +332,6 @@ impl JwkAttestationTokenVerifier {
             intermediates.push(CertificateDer::from(der));
         }
 
-        // Use the signature algorithms imported above
         let supported_algs = &[
             ECDSA_P256_SHA256,
             ECDSA_P256_SHA384,

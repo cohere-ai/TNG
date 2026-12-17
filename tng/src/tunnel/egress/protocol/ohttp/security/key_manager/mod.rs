@@ -24,8 +24,6 @@ pub mod self_generated;
 /// support X-Wing, including TNG ingresses up to 1.10.0.
 pub const KEMS: [Kem; 2] = [Kem::X25519Sha256, Kem::XWing];
 
-/// The suites each key offers: [`AEADS`](crate::tunnel::ohttp::AEADS), in order. TNG ingresses
-/// take the first one.
 pub(crate) fn symmetric_suites() -> Vec<ohttp::SymmetricSuite> {
     crate::tunnel::ohttp::AEADS
         .into_iter()
