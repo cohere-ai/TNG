@@ -103,6 +103,7 @@ mod tests {
     use tokio_rustls::{TlsAcceptor, TlsConnector};
 
     use crate::tunnel::attestation_exchange::exporter::{export_from_client, export_from_server};
+    use crate::tunnel::utils::rustls_config::RustlsDummyCert;
 
     async fn nora_client() -> rustls::ClientConfig {
         TlsConfigGenerator::NoRa
@@ -120,10 +121,9 @@ mod tests {
             .config
     }
 
-    /// A self-signed ML-DSA-65 certificate, the kind RATS-TLS uses.
-    fn ml_dsa_cert() -> Arc<rustls::sign::SingleCertAndKey> {
-        let (key, _) = crate::tunnel::utils::rustls_config::new_ml_dsa_cert("test").unwrap();
-        Arc::new(rustls::sign::SingleCertAndKey::from(key))
+    /// The RATS-TLS crypto provider, as a value to modify.
+    fn post_quantum() -> rustls::crypto::CryptoProvider {
+        (*crate::tunnel::utils::rustls_config::rats_tls_crypto_provider()).clone()
     }
 
     /// A self-signed P-256 certificate, the kind TNG 1.10.0 and earlier present.
@@ -223,11 +223,9 @@ mod tests {
     /// AES-128-GCM. Each failing case changes one of them on one end.
     #[tokio::test]
     async fn rats_tls_accepts_only_post_quantum_peers() {
-        use crate::tunnel::utils::rustls_config::rats_tls_crypto_provider;
         use rustls::crypto::aws_lc_rs::{cipher_suite, default_provider, kx_group};
         use rustls::crypto::CryptoProvider;
 
-        let post_quantum = || (*rats_tls_crypto_provider()).clone();
         // The key exchanges of TNG 1.10.0 and earlier.
         let classical = || CryptoProvider {
             kx_groups: vec![kx_group::X25519, kx_group::SECP256R1, kx_group::SECP384R1],
@@ -253,7 +251,7 @@ mod tests {
             (
                 "classical server",
                 nora_client().await,
-                server_on(classical(), ml_dsa_cert()),
+                server_on(classical(), RustlsDummyCert::new_rustls_cert().unwrap()),
             ),
             (
                 "P-256 server",
@@ -268,7 +266,7 @@ mod tests {
             (
                 "AES-128-only server",
                 nora_client().await,
-                server_on(aes_128_only(), ml_dsa_cert()),
+                server_on(aes_128_only(), RustlsDummyCert::new_rustls_cert().unwrap()),
             ),
         ];
         for (case, client, server) in rejected {
@@ -293,8 +291,6 @@ mod tests {
                 config.client_auth_cert_resolver = cert;
                 config
             };
-            let post_quantum =
-                || (*crate::tunnel::utils::rustls_config::rats_tls_crypto_provider()).clone();
 
             let cases = [
                 (
@@ -311,7 +307,10 @@ mod tests {
                 ),
                 (
                     "ML-DSA-65 client",
-                    client_with(nora_client().await, ml_dsa_cert()),
+                    client_with(
+                        nora_client().await,
+                        RustlsDummyCert::new_rustls_cert().unwrap(),
+                    ),
                     verifying_server().await?.config,
                     true,
                 ),

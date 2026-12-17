@@ -52,8 +52,8 @@ pub fn new_ml_dsa_cert(common_name: &str) -> Result<(rustls::sign::CertifiedKey,
     Ok((certified_key, params.not_after.into()))
 }
 
-/// The crypto provider for RATS-TLS: aws-lc-rs, whatever provider the process installed, with
-/// only post-quantum algorithms, so peers without them, such as TNG 1.10.0 and earlier, can't
+/// The crypto provider for RATS-TLS: aws-lc-rs, regardless of the provider the process installed,
+/// with only post-quantum algorithms, so peers without them, such as TNG 1.10.0 and earlier, can't
 /// connect:
 ///
 /// - the X25519MLKEM768 key exchange, a hybrid of ML-KEM-768 and X25519;
