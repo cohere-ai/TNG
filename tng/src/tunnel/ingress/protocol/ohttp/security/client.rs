@@ -626,10 +626,11 @@ mod tests {
         assert_eq!(selected(&[x25519.clone(), x_wing.clone()]), Some(1));
         assert_eq!(selected(&[x_wing, x25519.clone()]), Some(1));
         assert_eq!(selected(&[p256.clone(), x25519.clone()]), Some(0));
-        assert_eq!(selected(&[x_wing_aes_128.clone(), x25519]), Some(0));
+        // AES-128-GCM is in AEADS for now, so it is accepted.
+        assert_eq!(selected(&[x_wing_aes_128.clone(), x25519]), Some(3));
         // A KEM outside the preference list is never used.
         assert_eq!(selected(&[p256]), None);
-        assert_eq!(selected(&[x_wing_aes_128]), None);
+        assert_eq!(selected(&[x_wing_aes_128]), Some(3));
         assert_eq!(selected(&[]), None);
     }
 
