@@ -163,7 +163,6 @@ default = ["crypto-rustcrypto", "attester-coco", "verifier-coco", "attester-ita"
 
 [dev-dependencies]
 ctor = {workspace = true}
-# reqwest uses the process's default rustls provider, which tests install (see `lib.rs`).
 rustls = {workspace = true, features = ["aws_lc_rs"]}
 # Tests build signing keys from PEM; the non-test build only needs JWK/RSA-component keys.
 jsonwebtoken = {workspace = true, features = ["use_pem"]}

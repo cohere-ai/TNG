@@ -109,10 +109,8 @@ async-tungstenite = {version = "0.25.1", optional = true, features = ["tokio-run
 axum = {workspace = true, default-features = true, features = ["tokio", "http1", "http2", "ws"]}
 notify = {workspace = true}
 rats-cert = {path = "../rats-cert", default-features = false, features = ["crypto-rustcrypto", "attester-coco", "verifier-coco", "attester-ita", "verifier-ita", "provenance", "verifier-ita-rp-policy"]}
-# Native builds use the aws-lc-rs provider (see `main.rs`); aws-lc is C and doesn't build for the
-# browser, so wasm uses ring. `prefer-post-quantum` puts X25519MLKEM768 first among the default
-# key exchanges, so outbound HTTPS, such as to attestation services, is post-quantum where the
-# server supports it. RATS-TLS sets its own list.
+# aws-lc-rs natively (see `main.rs`); ring on wasm, where aws-lc doesn't build. With
+# `prefer-post-quantum`, outbound HTTPS offers X25519MLKEM768 first.
 rustls = {workspace = true, default-features = false, features = ["aws_lc_rs", "prefer-post-quantum"]}
 # ML-DSA certificates for RATS-TLS.
 rcgen = {workspace = true, features = ["aws_lc_rs"]}

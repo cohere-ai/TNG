@@ -1,9 +1,10 @@
 //! Rustls server certificate verifier that validates the peer using remote attestation
 //! ([`TngCommonCertVerifier`]) when the client is configured to verify the server.
 
+use std::sync::Arc;
+
 use anyhow::Result;
 use rustls::client::danger::ServerCertVerified;
-use std::sync::Arc;
 
 use crate::tunnel::{
     cert_verifier::TngCommonCertVerifier, ra_context::VerifyContextSet,
