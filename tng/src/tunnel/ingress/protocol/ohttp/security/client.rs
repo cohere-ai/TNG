@@ -348,13 +348,12 @@ impl OHttpClientInner {
         );
 
         let server_key_config_list = KeyConfig::decode_list(&verified.encoded_key_config_list)?;
-        if !server_key_config_list
-            .iter()
-            .any(|config| config.kem() == ohttp::hpke::Kem::XWing)
+        if select_key_config(&server_key_config_list)
+            .is_some_and(|config| config.kem() != ohttp::hpke::Kem::XWing)
         {
             tracing::warn!(
                 base_url = %self.base_url,
-                "The egress offers no X-Wing key, so requests use classical X25519"
+                "The egress offers no usable X-Wing key, so requests use classical X25519"
             );
         }
         Ok((
