@@ -33,14 +33,8 @@ type Keys = Vec<(PublicKeyData, KeyInfo)>;
 
 /// A key manager that loads HPKE keys from a key file and monitors the file for changes.
 ///
-/// The file is JSON and holds one seed per key, each 32 random bytes in hex:
-///
-/// ```json
-/// { "keys": [ { "kem": "x25519_sha256", "seed": "<64 hex characters>" } ] }
-/// ```
-///
-/// Each key pair is derived from its seed with HPKE's DeriveKeyPair (RFC 9180), and its key ID
-/// is its position in the file.
+/// The file is JSON with one seed per key (see `docs/configuration.md`). Each key pair is derived
+/// from its seed with HPKE's DeriveKeyPair (RFC 9180), and its key ID is its position in the file.
 ///
 /// This implementation supports dynamic reloading of the OHTTP decryption keys when the
 /// underlying file is updated on disk (e.g., by an external secret manager).
