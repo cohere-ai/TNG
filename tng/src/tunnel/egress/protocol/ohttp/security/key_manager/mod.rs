@@ -24,9 +24,14 @@ pub mod self_generated;
 /// support X-Wing, including TNG ingresses up to 1.10.0.
 pub const KEMS: [Kem; 2] = [Kem::X25519Sha256, Kem::XWing];
 
+/// The suites each key offers: [`AEADS`](crate::tunnel::ohttp::AEADS), then AES-128-GCM.
+///
+/// AES-128-GCM is offered temporarily, for compatibility, and will be removed. TNG ingresses never
+/// use it: they take the first suite, ChaCha20-Poly1305.
 pub(crate) fn symmetric_suites() -> Vec<ohttp::SymmetricSuite> {
     crate::tunnel::ohttp::AEADS
         .into_iter()
+        .chain([ohttp::hpke::Aead::Aes128Gcm])
         .map(|aead| ohttp::SymmetricSuite::new(Kdf::HkdfSha256, aead))
         .collect()
 }
@@ -186,4 +191,35 @@ pub trait KeyManager: Send + Sync {
     ///
     /// The callback receives a reference to the updated `KeyInfo`.
     async fn register_callback(&self, callback: KeyChangeCallback);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn keys_offer_aes_128_gcm_last() {
+        use ohttp::hpke::Aead;
+        let aeads: Vec<_> = symmetric_suites().iter().map(|s| s.aead()).collect();
+        assert_eq!(
+            aeads,
+            [Aead::ChaCha20Poly1305, Aead::Aes256Gcm, Aead::Aes128Gcm]
+        );
+    }
+
+    /// A request sealed with AES-128-GCM is decrypted by an egress key.
+    #[test]
+    fn egress_keys_open_aes_128_gcm_requests() {
+        use ohttp::hpke::{Aead, Kdf};
+        let (seed, server_config) = generate_key(1, Kem::XWing).unwrap();
+        // The same key as the sender sees it, offering only AES-128-GCM.
+        let aes_128 = vec![ohttp::SymmetricSuite::new(Kdf::HkdfSha256, Aead::Aes128Gcm)];
+        let mut client_config = seed.derive_key_config(1, Kem::XWing, aes_128).unwrap();
+
+        let client = ohttp::ClientRequest::from_config(&mut client_config).unwrap();
+        let (request, _) = client.encapsulate(b"hello").unwrap();
+        let server = ohttp::Server::new(server_config).unwrap();
+        let (plain_text, _) = server.decapsulate(&request).unwrap();
+        assert_eq!(plain_text, b"hello");
+    }
 }
