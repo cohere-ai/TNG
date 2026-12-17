@@ -24,14 +24,9 @@ pub mod self_generated;
 /// support X-Wing, including TNG ingresses up to 1.10.0.
 pub const KEMS: [Kem; 2] = [Kem::X25519Sha256, Kem::XWing];
 
-/// The suites each key offers: [`AEADS`](crate::tunnel::ohttp::AEADS), then AES-128-GCM.
-///
-/// AES-128-GCM is offered temporarily, for compatibility, and will be removed. TNG ingresses never
-/// use it: they take the first suite, ChaCha20-Poly1305.
 pub(crate) fn symmetric_suites() -> Vec<ohttp::SymmetricSuite> {
     crate::tunnel::ohttp::AEADS
         .into_iter()
-        .chain([ohttp::hpke::Aead::Aes128Gcm])
         .map(|aead| ohttp::SymmetricSuite::new(Kdf::HkdfSha256, aead))
         .collect()
 }
