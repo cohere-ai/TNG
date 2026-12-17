@@ -25,7 +25,8 @@
                         "header_name": "x-gateway-model-name"
                     }
                 ],
-                "key_refresh_before_expiry_seconds": 10
+                "key_refresh_before_expiry_seconds": 10,
+                "endpoint_idle_timeout_seconds": 300
             },
             "verify": [
                 {

@@ -103,6 +103,7 @@ pub enum MaybeCached<
         #[allow(unused)]
         f: MaybeCachedUpdateFunc<T, E>,
         last_used: Arc<AtomicU64>,
+        idle_timeout: Option<Duration>,
     },
     NoCache {
         f: MaybeCachedUpdateFunc<T, E>,
@@ -128,9 +129,10 @@ impl<
         Self::new_with_idle_timeout(runtime, refresh_strategy, None, f).await
     }
 
-    /// Like `new`, but the periodic refresh stops once `get_latest` has not been called for
-    /// `idle_timeout`. A stopped cache keeps returning its last value, so callers must check
-    /// `is_stopped` and rebuild it.
+    /// Like `new`, but the cache stops once `get_latest` has not been called for `idle_timeout`:
+    /// `is_stopped` is true from then on, and the background refresh ends at its next pass. A
+    /// stopped cache keeps returning its last value, so callers must check `is_stopped` and
+    /// rebuild it.
     pub async fn new_with_idle_timeout<F>(
         runtime: TokioRuntime,
         refresh_strategy: RefreshStrategy,
@@ -205,13 +207,8 @@ impl<
                                     () = periodically_fut=> { /* nothing */ }
                                 }
 
-                                if let Some(idle_timeout) = idle_timeout {
-                                    let idle = now_millis().saturating_sub(
-                                        last_used.load(std::sync::atomic::Ordering::Relaxed),
-                                    );
-                                    if Duration::from_millis(idle) >= idle_timeout {
-                                        return Ok(false);
-                                    }
+                                if is_idle(&last_used, idle_timeout) {
+                                    return Ok(false);
                                 }
 
                                 let (new_value, new_expire) = f().await.map_err(|e| e.into())?;
@@ -249,6 +246,7 @@ impl<
                     invalidator_tx,
                     f,
                     last_used,
+                    idle_timeout,
                 })
             }
             RefreshStrategy::Always => Ok(MaybeCached::NoCache { f: Arc::new(f) }),
@@ -269,7 +267,12 @@ impl<
 
     pub fn is_stopped(&self) -> bool {
         match self {
-            MaybeCached::UpdatePeriodically { refresh_task, .. } => refresh_task.is_finished(),
+            MaybeCached::UpdatePeriodically {
+                refresh_task,
+                last_used,
+                idle_timeout,
+                ..
+            } => refresh_task.is_finished() || is_idle(last_used, *idle_timeout),
             MaybeCached::NoCache { .. } => false,
         }
     }
@@ -282,6 +285,12 @@ impl<
             MaybeCached::NoCache { .. } => {}
         }
     }
+}
+
+/// Whether `get_latest` was last called at least `idle_timeout` ago.
+fn is_idle(last_used: &AtomicU64, idle_timeout: Option<Duration>) -> bool {
+    let idle = now_millis().saturating_sub(last_used.load(std::sync::atomic::Ordering::Relaxed));
+    idle_timeout.is_some_and(|idle_timeout| Duration::from_millis(idle) >= idle_timeout)
 }
 
 fn now_millis() -> u64 {
@@ -701,6 +710,33 @@ mod tests {
             tokio_time::sleep(Duration::from_millis(1300)).await;
             assert!(maybe_cached.is_stopped());
             assert_eq!(call_count.load(std::sync::atomic::Ordering::SeqCst), 2);
+            Ok(())
+        })
+        .await
+    }
+
+    /// A cache counts as stopped once idle, even while its refresh task is still waiting.
+    #[tokio::test]
+    async fn test_maybe_cached_is_stopped_once_idle() -> Result<()> {
+        run_test_with_tokio_runtime(|runtime| async move {
+            let maybe_cached: MaybeCached<String, anyhow::Error> =
+                MaybeCached::new_with_idle_timeout(
+                    runtime,
+                    RefreshStrategy::Periodically { interval: 3600 },
+                    Some(Duration::from_millis(500)),
+                    || Box::pin(async { Ok(("value".to_string(), Expire::NoExpire)) }),
+                )
+                .await
+                .expect("Failed to create MaybeCached");
+
+            // Each use restarts the idle timeout.
+            tokio_time::sleep(Duration::from_millis(300)).await;
+            maybe_cached.get_latest().await?;
+            tokio_time::sleep(Duration::from_millis(300)).await;
+            assert!(!maybe_cached.is_stopped());
+
+            tokio_time::sleep(Duration::from_millis(300)).await;
+            assert!(maybe_cached.is_stopped());
             Ok(())
         })
         .await
