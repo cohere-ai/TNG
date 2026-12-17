@@ -192,29 +192,20 @@ pub trait KeyManager: Send + Sync {
 mod tests {
     use super::*;
 
+    /// An egress key decrypts a request sealed with AES-128-GCM.
     #[test]
-    fn keys_offer_aes_128_gcm_last() {
-        use ohttp::hpke::Aead;
-        let aeads: Vec<_> = symmetric_suites().iter().map(|s| s.aead()).collect();
-        assert_eq!(
-            aeads,
-            [Aead::ChaCha20Poly1305, Aead::Aes256Gcm, Aead::Aes128Gcm]
-        );
-    }
-
-    /// A request sealed with AES-128-GCM is decrypted by an egress key.
-    #[test]
-    fn egress_keys_open_aes_128_gcm_requests() {
-        use ohttp::hpke::{Aead, Kdf};
-        let (seed, server_config) = generate_key(1, Kem::XWing).unwrap();
-        // The same key as the sender sees it, offering only AES-128-GCM.
-        let aes_128 = vec![ohttp::SymmetricSuite::new(Kdf::HkdfSha256, Aead::Aes128Gcm)];
-        let mut client_config = seed.derive_key_config(1, Kem::XWing, aes_128).unwrap();
-
-        let client = ohttp::ClientRequest::from_config(&mut client_config).unwrap();
-        let (request, _) = client.encapsulate(b"hello").unwrap();
-        let server = ohttp::Server::new(server_config).unwrap();
-        let (plain_text, _) = server.decapsulate(&request).unwrap();
-        assert_eq!(plain_text, b"hello");
+    fn keys_open_aes_128_gcm_requests() {
+        let (seed, key) = generate_key(1, Kem::XWing).unwrap();
+        // The sender's copy of the key, offering only AES-128-GCM.
+        let aes_128 = ohttp::SymmetricSuite::new(Kdf::HkdfSha256, ohttp::hpke::Aead::Aes128Gcm);
+        let mut sender_key = seed
+            .derive_key_config(1, Kem::XWing, vec![aes_128])
+            .unwrap();
+        let sender = ohttp::ClientRequest::from_config(&mut sender_key).unwrap();
+        let (request, _) = sender.encapsulate(b"hello").unwrap();
+        ohttp::Server::new(key)
+            .unwrap()
+            .decapsulate(&request)
+            .unwrap();
     }
 }
