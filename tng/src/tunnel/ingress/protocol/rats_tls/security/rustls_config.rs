@@ -240,6 +240,8 @@ mod tests {
             handshake_with(nora_client().await, nora_server().await).await,
             Some(rustls::NamedGroup::X25519MLKEM768)
         );
+        assert!(nora_client().await.fips());
+        assert!(nora_server().await.fips());
         let rejected = [
             (
                 "classical client",

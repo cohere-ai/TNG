@@ -67,7 +67,7 @@ pub fn new_ml_dsa_cert(
 ///
 /// - the X25519MLKEM768 key exchange, a hybrid of ML-KEM-768 and X25519;
 /// - [`RATS_TLS_SIGNATURE_ALGS`] for peer signatures;
-/// - TLS 1.3 ciphers without AES-128-GCM: AES-256-GCM and ChaCha20-Poly1305.
+/// - the AES-256-GCM cipher. The FIPS module has no ChaCha20-Poly1305.
 pub(crate) fn rats_tls_crypto_provider() -> Arc<rustls::crypto::CryptoProvider> {
     static PROVIDER: LazyLock<Arc<rustls::crypto::CryptoProvider>> = LazyLock::new(|| {
         let aws_lc_rs = rustls::crypto::aws_lc_rs::default_provider();

@@ -112,9 +112,12 @@ notify = {workspace = true}
 rats-cert = {path = "../rats-cert", default-features = false, features = ["crypto-rustcrypto", "attester-coco", "verifier-coco", "attester-ita", "verifier-ita", "provenance", "verifier-ita-rp-policy"]}
 # aws-lc-rs natively (see `main.rs`); ring on wasm, where aws-lc doesn't build. With
 # `prefer-post-quantum`, outbound HTTPS offers X25519MLKEM768 first.
-rustls = {workspace = true, default-features = false, features = ["aws_lc_rs", "prefer-post-quantum"]}
+# `fips` runs native TLS through the AWS-LC-FIPS module, which allows only FIPS-approved
+# algorithms, so TLS loses ChaCha20-Poly1305 and plain X25519. Building it needs CMake, Go and
+# Perl.
+rustls = {workspace = true, default-features = false, features = ["aws_lc_rs", "fips", "prefer-post-quantum"]}
 # ML-DSA certificates for RATS-TLS.
-rcgen = {workspace = true, features = ["aws_lc_rs"]}
+rcgen = {workspace = true, features = ["aws_lc_rs", "fips"]}
 rustls-webpki = {workspace = true, features = ["aws-lc-rs"]}
 socket2 = {workspace = true}
 tokio = {workspace = true, default-features = true, features = ["rt-multi-thread", "time", "process"]}
