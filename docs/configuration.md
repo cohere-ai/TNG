@@ -1270,13 +1270,15 @@ Example configuration:
 
 #### OHTTP Key Configuration: `file` Mode
 
-TNG supports loading the OHTTP HPKE private key from an external file, suitable for production environments that need to integrate with external key management systems (such as Confidential Data Hub, Hashicorp Vault, Kubernetes Secrets, or custom rotation scripts). This mode is enabled by setting `key.source = "file"`.
+TNG supports loading the OHTTP HPKE keys from an external file, suitable for production environments that need to integrate with external key management systems (such as Confidential Data Hub, Hashicorp Vault, Kubernetes Secrets, or custom rotation scripts). This mode is enabled by setting `key.source = "file"`.
 
 In this mode, TNG will:
-- Read a PEM-encoded PKCS#8 X25519 private key from the specified path at startup
+- Read the key file from the specified path at startup, and derive one key pair from each seed in it
 - Automatically monitor the file for changes, including content modifications and atomic replacements
-- Automatically reload the new key when the file is updated and trigger key change events
-- Atomically replace the current key, ensuring that subsequent requests use the public key configuration corresponding to the new key
+- Automatically reload the keys when the file is updated and trigger key change events
+- Atomically replace the current keys, ensuring that subsequent requests use the public key configurations corresponding to the new keys. The replaced keys still decrypt for 60 seconds.
+
+If a reload fails, for example because the file is invalid or has been deleted, TNG logs an error and keeps the current keys.
 
 This mode allows operations systems to rotate keys without restarting the TNG instance, improving both security and availability.
 
@@ -1286,7 +1288,7 @@ To use file-based key loading, simply set `key.source = "file"` in the `ohttp` c
 "ohttp": {
     "key": {
         "source": "file",
-        "path": "/etc/tng/ohttp-key.pem"
+        "path": "/etc/tng/ohttp-keys.json"
     }
 }
 ```
@@ -1294,22 +1296,32 @@ To use file-based key loading, simply set `key.source = "file"` in the `ohttp` c
 ##### Field Description
 
 - **`key`** (KeyConfig): OHTTP key management configuration.
-  - **`source`** (`string`): Type of key source. Set to `"file"` to indicate that the private key should be loaded from a local file.
-  - **`path`** (`string`): Absolute path to the PEM file. Must point to a valid, readable PKCS#8 private key file.
+  - **`source`** (`string`): Type of key source. Set to `"file"` to indicate that the keys should be loaded from a local file.
+  - **`path`** (`string`): Absolute path to the key file.
 
 ##### File Format Requirements
 
-The file must be a PEM-formatted, PKCS#8–encoded key, for example:
-```pem
------BEGIN PRIVATE KEY-----
-MC4CAQAwBQYDK2VuBCIEILi5PepL11X3ptJneUQu40m2kiuNeLD9MRK4CYh94t1d
------END PRIVATE KEY-----
+The file is JSON with a `keys` list. Each entry gives a KEM and a seed: 32 random bytes, hex-encoded (64 characters). For example:
+
+```json
+{
+    "keys": [
+        { "kem": "x25519_sha256", "seed": "<64 hex characters>" }
+    ]
+}
 ```
 
-The key must be generated using the X25519 curve. You can generate a sample key using OpenSSL:
+- **`kem`** (`string`): The key's KEM. Only `x25519_sha256` (X25519) is supported.
+- **`seed`** (`string`): The seed TNG derives the key pair from, with HPKE's `DeriveKeyPair` (RFC 9180). It is as secret as the private key.
+
+Each key's ID is its position in the list, starting at 0. The list must not be empty. Every seed must be different: RFC 9180 forbids deriving two keys from the same seed, and TNG rejects a file that repeats one.
+
+Generate a seed with OpenSSL:
 ```bash
-openssl genpkey -algorithm X25519 -outform PEM
+openssl rand -hex 32
 ```
+
+Before TNG moved to upstream `ohttp`, this file held a PEM-encoded PKCS#8 private key. Such files no longer load; replace them with a key file in the format above.
 
 TNG uses operating system-level file change notification mechanisms (e.g., inotify on Linux) to detect file modifications and trigger key reloading.
 
@@ -1327,7 +1339,7 @@ TNG uses operating system-level file change notification mechanisms (e.g., inoti
             "ohttp": {
                 "key": {
                     "source": "file",
-                    "path": "/etc/tng/ohttp-key.pem"
+                    "path": "/etc/tng/ohttp-keys.json"
                 }
             },
             "attest": {

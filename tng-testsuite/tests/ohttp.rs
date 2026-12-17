@@ -1125,20 +1125,18 @@ async fn test_server_attest_background_check_rotation_interval() -> Result<()> {
 #[tokio::test(flavor = "multi_thread", worker_threads = 10)]
 async fn test_server_attest_background_check_key_from_file() -> Result<()> {
     let key_dir = "/tmp/tng-test";
-    let key_path = "/tmp/tng-test/ohttp-key.pem";
+    let key_path = "/tmp/tng-test/ohttp-keys.json";
 
     tokio::fs::create_dir_all(key_dir)
         .await
         .context("Failed to create directory /tmp/tng-test")?;
 
-    // Write initial private key to a temporary file
-    let initial_key = "-----BEGIN PRIVATE KEY-----
-MC4CAQAwBQYDK2VuBCIEIOixlJE0Ykdc4ePwmaf2LLAea8Lfkfb+SARsKYmCBRpR
------END PRIVATE KEY-----";
+    // Write the initial key file
+    let initial_key = r#"{"keys": [{"kem": "x25519_sha256", "seed": "899d4a8d1634fddb20d68510965ae101f8af870c4773ec182e3df299b5a3a70d"}]}"#;
 
     tokio::fs::write(key_path, initial_key)
         .await
-        .context("Failed to write initial key to /tmp/tng-test/ohttp-key.pem")?;
+        .context("Failed to write initial key to /tmp/tng-test/ohttp-keys.json")?;
 
     run_test(vec![
         TngInstance::TngServer(
@@ -1154,7 +1152,7 @@ MC4CAQAwBQYDK2VuBCIEIOixlJE0Ykdc4ePwmaf2LLAea8Lfkfb+SARsKYmCBRpR
                         "ohttp": {
                             "key": {
                                 "source": "file",
-                                "path": "/tmp/tng-test/ohttp-key.pem"
+                                "path": "/tmp/tng-test/ohttp-keys.json"
                             }
                         },
                         "attest": {
@@ -1215,11 +1213,9 @@ MC4CAQAwBQYDK2VuBCIEIOixlJE0Ykdc4ePwmaf2LLAea8Lfkfb+SARsKYmCBRpR
                     # ——————————————————————————————
                     echo "PHASE 2: Rotating key via file replacement"
 
-                    echo "Replacing key file with new private key..."
+                    echo "Replacing key file with a new seed..."
                     cat > "$KEY_PATH" << 'EOF'
------BEGIN PRIVATE KEY-----
-MC4CAQAwBQYDK2VuBCIEIGA/SyKnQ6JfKjKrxdNxTzf0YaiaSDehWBG73u09kCFp
------END PRIVATE KEY-----
+{{"keys": [{{"kem": "x25519_sha256", "seed": "e8e486c3dd092557fbf682826f0451ca0790e332aeb57d250ed1fadb0a597147"}}]}}
 EOF
 
                     echo "Waiting 2 seconds for key reload..."
@@ -1261,9 +1257,7 @@ EOF
                     echo "PHASE 4: Recreating file with third key"
 
                     cat > "$KEY_PATH" << 'EOF'
------BEGIN PRIVATE KEY-----
-MC4CAQAwBQYDK2VuBCIEIHjRocE5YrNmSK+eHQEhR3aO2Exp6K1jBLrkO6FIoDRq
------END PRIVATE KEY-----
+{{"keys": [{{"kem": "x25519_sha256", "seed": "11746abac01ed0d564d971e6bc09b041c2ff0364956d5e5264c631c323c010c4"}}]}}
 EOF
 
                     echo "New key written back to $KEY_PATH, waiting 3 seconds for TNG to detect and reload..."
@@ -1296,9 +1290,7 @@ EOF
                     TEMP_KEY="$(mktemp)"
                     echo "Creating temporary key file: $TEMP_KEY"
                     cat > "$TEMP_KEY" << 'EOF'
------BEGIN PRIVATE KEY-----
-MC4CAQAwBQYDK2VuBCIEIBg3c5YNL6uuhL0YqGdc1hJPBnReEMbTlrMZiHryomdL
------END PRIVATE KEY-----
+{{"keys": [{{"kem": "x25519_sha256", "seed": "ab36268a1757b96d81f3bcc08e9ad65f51216ad7155fcda0086d73837878d4fe"}}]}}
 EOF
 
                     echo "Moving temp file to $KEY_PATH..."
@@ -1345,20 +1337,18 @@ EOF
 #[tokio::test(flavor = "multi_thread", worker_threads = 10)]
 async fn test_egress_key_from_file() -> Result<()> {
     let key_dir = "/tmp/tng-test";
-    let key_path = "/tmp/tng-test/ohttp-key.pem";
+    let key_path = "/tmp/tng-test/ohttp-keys.json";
 
     tokio::fs::create_dir_all(key_dir)
         .await
         .context("Failed to create directory /tmp/tng-test")?;
 
-    // Write initial private key to a temporary file
-    let initial_key = "-----BEGIN PRIVATE KEY-----
-MC4CAQAwBQYDK2VuBCIEIOixlJE0Ykdc4ePwmaf2LLAea8Lfkfb+SARsKYmCBRpR
------END PRIVATE KEY-----";
+    // Write the initial key file
+    let initial_key = r#"{"keys": [{"kem": "x25519_sha256", "seed": "899d4a8d1634fddb20d68510965ae101f8af870c4773ec182e3df299b5a3a70d"}]}"#;
 
     tokio::fs::write(key_path, initial_key)
         .await
-        .context("Failed to write initial key to /tmp/tng-test/ohttp-key.pem")?;
+        .context("Failed to write initial key to /tmp/tng-test/ohttp-keys.json")?;
 
     run_test(vec![
         TngInstance::TngServer(
@@ -1374,7 +1364,7 @@ MC4CAQAwBQYDK2VuBCIEIOixlJE0Ykdc4ePwmaf2LLAea8Lfkfb+SARsKYmCBRpR
                         "ohttp": {
                             "key": {
                                 "source": "file",
-                                "path": "/tmp/tng-test/ohttp-key.pem"
+                                "path": "/tmp/tng-test/ohttp-keys.json"
                             }
                         },
                         "attest": {

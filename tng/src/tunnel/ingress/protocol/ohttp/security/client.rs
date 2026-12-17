@@ -1,9 +1,5 @@
 use anyhow::{anyhow, Context, Result};
 use base64::{prelude::BASE64_STANDARD, Engine};
-use bhttp::http_compat::{
-    decode::{BhttpDecoder, HttpMessage},
-    encode::BhttpEncoder,
-};
 use bytes::{BufMut, BytesMut};
 use futures::{AsyncWriteExt as _, StreamExt, TryStreamExt as _};
 use http::StatusCode;
@@ -46,6 +42,11 @@ use crate::{
     error::TngError,
     tunnel::{
         ohttp::{
+            deferred_reader::DeferredReader,
+            http_compat::{
+                decode::{BhttpDecoder, HttpMessage},
+                encode::BhttpEncoder,
+            },
             key_config::KeyConfigExtend,
             protocol::header::{
                 OhttpApi, OHTTP_CHUNKED_REQUEST_CONTENT_TYPE, OHTTP_CHUNKED_RESPONSE_CONTENT_TYPE,
@@ -355,7 +356,7 @@ impl OHttpClientInner {
 
         let client = ohttp::ClientRequest::from_config(&mut key_config)?;
 
-        let (encrypted_request, client_response_decapsulator) = {
+        let (encrypted_request, response_body_tx, decrypted_response) = {
             #[cfg(wasm)]
             let mut encrypted_request = Vec::new();
             #[cfg(wasm)]
@@ -367,7 +368,10 @@ impl OHttpClientInner {
             #[cfg(unix)]
             let client_request = client.encapsulate_stream(request_write.compat())?;
 
-            let client_response_decapsulator = client_request.response_decapsulator()?;
+            // Set up the response decryptor now: the request writer moves into the encryption
+            // task below, and the response body is supplied once the request has been sent.
+            let (response_body_tx, response_body) = DeferredReader::new();
+            let decrypted_response = client_request.response(response_body)?;
 
             let encryption_task = async {
                 async {
@@ -402,7 +406,7 @@ impl OHttpClientInner {
             self.runtime
                 .spawn_supervised_task_current_span(encryption_task);
 
-            (encrypted_request, client_response_decapsulator)
+            (encrypted_request, response_body_tx, decrypted_response)
         };
 
         let ohttp_request_body = {
@@ -519,11 +523,12 @@ impl OHttpClientInner {
             receiver
         };
 
-        // Decrypt the ohttp response message
-        let decrypted_response = client_response_decapsulator.decapsulate_response(
+        // Decrypt the ohttp response message. The receiver lives in `decrypted_response`, so
+        // sending cannot fail.
+        let _ = response_body_tx.send(
             StreamReader::new(response_body.map(|result| result.map_err(std::io::Error::other)))
                 .compat(),
-        )?;
+        );
         // Decode the bhttp binary message
         let decode_result = BhttpDecoder::new(decrypted_response)
             .decode_message()

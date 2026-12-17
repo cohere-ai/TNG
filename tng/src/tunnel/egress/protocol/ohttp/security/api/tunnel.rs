@@ -3,10 +3,8 @@ use std::task::{ready, Context, Poll};
 use std::time::Duration;
 
 use anyhow::{anyhow, Result};
-use bhttp::http_compat::decode::{BhttpDecoder, HttpMessage};
-use bhttp::http_compat::encode::BhttpEncoder;
 use bytes::{Bytes, BytesMut};
-use futures::{AsyncWriteExt, Stream, StreamExt as _, TryStreamExt as _};
+use futures::{AsyncReadExt as _, AsyncWriteExt, Stream, StreamExt as _, TryStreamExt as _};
 use prost::Message as _;
 use tokio::io::AsyncReadExt;
 use tokio_util::compat::FuturesAsyncReadCompatExt as _;
@@ -17,6 +15,8 @@ use tokio_util::io::ReaderStream;
 use crate::error::TngError;
 use crate::tunnel::egress::protocol::ohttp::security::api::OhttpServerApi;
 use crate::tunnel::egress::protocol::ohttp::security::context::TngStreamContext;
+use crate::tunnel::ohttp::http_compat::decode::{BhttpDecoder, HttpMessage};
+use crate::tunnel::ohttp::http_compat::encode::BhttpEncoder;
 use crate::tunnel::ohttp::key_config::PublicKeyData;
 use crate::tunnel::ohttp::protocol::header::{
     OHTTP_CHUNKED_REQUEST_CONTENT_TYPE, OHTTP_CHUNKED_RESPONSE_CONTENT_TYPE,
@@ -24,6 +24,9 @@ use crate::tunnel::ohttp::protocol::header::{
 use crate::tunnel::ohttp::protocol::metadata::{Metadata, METADATA_MAX_LEN};
 use crate::tunnel::ohttp::protocol::OHTTP_STREAM_BUFFER_SIZE;
 use crate::TokioRuntime;
+
+/// Key ID (1 byte) plus KEM, KDF and AEAD IDs (2 bytes each).
+const OHTTP_REQUEST_HEADER_LEN: usize = 7;
 
 impl OhttpServerApi {
     /// Interface 2: Process Encrypted Request
@@ -87,13 +90,17 @@ impl OhttpServerApi {
             Metadata::decode(buf.as_ref()).map_err(TngError::MetadataDecodeError)?
         };
 
-        let header_decoded = ohttp::Server::decode_header(reader.compat()).await?;
+        // The OHTTP request header is the key ID, KEM, KDF and AEAD (RFC 9458, Section 4.6).
+        // Read it here for the key-ID fallback, then hand it back to the decryptor.
+        let mut reader = reader.compat();
+        let mut ohttp_header = [0u8; OHTTP_REQUEST_HEADER_LEN];
+        reader
+            .read_exact(&mut ohttp_header)
+            .await
+            .map_err(ohttp::Error::from)?;
+        let key_id = ohttp_header[0];
 
-        tracing::debug!(
-            ?metadata,
-            key_id = header_decoded.key_id(),
-            "Received OHTTP request"
-        );
+        tracing::debug!(?metadata, key_id, "Received OHTTP request");
 
         let key_info = if let Some(hint) = metadata.key_config_hint {
             // Get key by hint
@@ -102,17 +109,31 @@ impl OhttpServerApi {
                 .await?
         } else {
             // Check key id, this make it compatible with old tng clients versions
-            self.key_manager
-                .get_fist_key_by_key_id(header_decoded.key_id())
-                .await?
+            self.key_manager.get_fist_key_by_key_id(key_id).await?
         };
 
         // Decrypt the ohttp message
-        let plain_text = header_decoded.into_server_request(key_info.key_config);
+        let mut plain_text = ohttp::stream::ServerRequest::new(
+            key_info.key_config,
+            futures::io::Cursor::new(ohttp_header).chain(reader),
+        );
+
+        // The response is keyed from the request's HPKE context, which the decryptor sets up on
+        // its first read. Read one byte to set it up, then put the byte back for the bhttp
+        // decoder. A valid bhttp message is never empty.
+        let mut first_byte = [0u8; 1];
+        plain_text
+            .read_exact(&mut first_byte)
+            .await
+            .map_err(ohttp::Error::from)?;
+        let (response_read, response_write) = tokio::io::duplex(OHTTP_STREAM_BUFFER_SIZE);
+        let server_response = plain_text.response(response_write.compat())?;
 
         // Decode the bhttp binary message
-        let decode_result = BhttpDecoder::new(plain_text).decode_message().await?;
-        let server_response_encapsulator = decode_result.reader_ref().response_encapsulator()?;
+        let decode_result =
+            BhttpDecoder::new(futures::io::Cursor::new(first_byte).chain(plain_text))
+                .decode_message()
+                .await?;
 
         let HttpMessage::Request(request) = decode_result.into_full_message()? else {
             return Err(TngError::InvalidHttpRequest);
@@ -138,9 +159,6 @@ impl OhttpServerApi {
         let bhttp_encoder = BhttpEncoder::from_response(response);
         // Encrypt to get the ohttp message
         let encrypted_response = {
-            let (response_read, response_write) = tokio::io::duplex(OHTTP_STREAM_BUFFER_SIZE);
-            let server_response =
-                server_response_encapsulator.encapsulate_response(response_write.compat())?;
             context.runtime.spawn_unsupervised_task_current_span(async {
                 async {
                     let mut server_response = server_response.compat_write();

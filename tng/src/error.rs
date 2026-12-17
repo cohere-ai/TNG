@@ -60,7 +60,7 @@ pub enum TngError {
     OhttpError(#[from] ohttp::Error),
 
     #[error("BHTTP error: {0}")]
-    BhttpError(#[from] bhttp::Error),
+    BhttpError(#[from] crate::tunnel::ohttp::http_compat::Error),
 
     #[error("Base64 decode error: {0}")]
     Base64DecodeError(#[from] base64::DecodeError),
@@ -153,6 +153,9 @@ pub enum TngError {
 
     #[error("Failed to load private key {0}")]
     LoadPrivateKeyFailed(PathBuf, #[source] anyhow::Error),
+
+    #[error("Failed to generate a key")]
+    GenerateKeyFailed(#[source] anyhow::Error),
 
     #[error("Invalid parameter")]
     InvalidParameter(#[source] anyhow::Error),
@@ -297,7 +300,8 @@ impl IntoResponse for TngError {
             | TngError::ClientSelectHpkeConfigurationFailed(..)
             | TngError::GenServerHpkeConfigurationResponseFailed(..)
             | TngError::RaContextCreationFailed(..)
-            | TngError::LoadPrivateKeyFailed(..) => StatusCode::INTERNAL_SERVER_ERROR,
+            | TngError::LoadPrivateKeyFailed(..)
+            | TngError::GenerateKeyFailed(..) => StatusCode::INTERNAL_SERVER_ERROR,
             TngError::InvalidParameter(..) => StatusCode::INTERNAL_SERVER_ERROR,
             TngError::WatchFileFailed(..) => StatusCode::INTERNAL_SERVER_ERROR,
             #[cfg(feature = "__egress-common")]

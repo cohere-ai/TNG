@@ -6,16 +6,95 @@
 use crate::tunnel::egress::protocol::ohttp::security::key_manager::callback_manager::KeyChangeCallback;
 use crate::tunnel::ohttp::key_config::PublicKeyData;
 use crate::{error::TngError, tunnel::ohttp::key_config::KeyConfigExtend};
+use std::sync::Arc;
 use std::time::SystemTime;
 
-use anyhow::Result;
+use anyhow::{anyhow, bail, Result};
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
+use ohttp::hpke::{Aead, Kdf, Kem};
+use zeroize::Zeroizing;
 
 pub mod callback_manager;
 pub mod file;
 pub mod peer_shared;
 pub mod self_generated;
+
+/// The KEMs that each key rotation creates a key for.
+pub const KEMS: [Kem; 1] = [Kem::X25519Sha256];
+
+pub(crate) fn symmetric_suites() -> Vec<ohttp::SymmetricSuite> {
+    [Aead::ChaCha20Poly1305, Aead::Aes256Gcm, Aead::Aes128Gcm]
+        .into_iter()
+        .map(|aead| ohttp::SymmetricSuite::new(Kdf::HkdfSha256, aead))
+        .collect()
+}
+
+/// The random seed that a key pair is derived from, with HPKE's DeriveKeyPair (RFC 9180).
+///
+/// The seed is as secret as the private key: it is zeroized on drop, never printed, and only
+/// sent to peers over the attested channel. 32 bytes is Nsk for X25519.
+#[derive(Clone)]
+pub struct KeySeed(Arc<Zeroizing<[u8; KeySeed::LEN]>>);
+
+impl KeySeed {
+    pub const LEN: usize = 32;
+
+    // Both constructors write the seed straight into its final heap allocation. Building it on
+    // the stack and moving it in would leave a copy behind that `Zeroizing` never wipes.
+
+    fn generate() -> Result<Self, TngError> {
+        let mut seed = Arc::new(Zeroizing::new([0u8; Self::LEN]));
+        // The Arc is new, so `make_mut` writes in place rather than cloning.
+        getrandom::fill(Arc::make_mut(&mut seed).as_mut())
+            .map_err(|e| TngError::GenerateKeyFailed(anyhow!("{e}")))?;
+        Ok(Self(seed))
+    }
+
+    pub fn from_bytes(bytes: &[u8]) -> Result<Self> {
+        if bytes.len() != Self::LEN {
+            bail!("key seed must be {} bytes, got {}", Self::LEN, bytes.len());
+        }
+        if bytes.iter().all(|&b| b == 0) {
+            bail!("key seed is all zeros");
+        }
+        let mut seed = Arc::new(Zeroizing::new([0u8; Self::LEN]));
+        Arc::make_mut(&mut seed).copy_from_slice(bytes);
+        Ok(Self(seed))
+    }
+
+    pub fn as_bytes(&self) -> &[u8] {
+        self.0.as_slice()
+    }
+
+    /// Derive this seed's key pair as an OHTTP key config.
+    pub fn derive_key_config(
+        &self,
+        key_id: u8,
+        kem: Kem,
+        symmetric: Vec<ohttp::SymmetricSuite>,
+    ) -> Result<ohttp::KeyConfig, TngError> {
+        Ok(ohttp::KeyConfig::derive(
+            key_id,
+            kem,
+            symmetric,
+            self.as_bytes(),
+        )?)
+    }
+}
+
+impl std::fmt::Debug for KeySeed {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("KeySeed(..)")
+    }
+}
+
+/// Generate a new key pair for `kem` from a fresh random seed.
+pub fn generate_key(key_id: u8, kem: Kem) -> Result<(KeySeed, ohttp::KeyConfig), TngError> {
+    let seed = KeySeed::generate()?;
+    let key_config = seed.derive_key_config(key_id, kem, symmetric_suites())?;
+    Ok((seed, key_config))
+}
 
 /// Key status indicating whether a key is active or stale
 #[derive(Debug, Clone, Copy)]
@@ -35,6 +114,8 @@ pub enum KeyStatus {
 pub struct KeyInfo {
     /// The OHTTP key configuration (not the full server)
     pub key_config: ohttp::KeyConfig,
+    /// The seed `key_config` was derived from; peers receive this instead of the private key
+    pub seed: KeySeed,
     /// Status of the key (active or stale)
     pub status: KeyStatus,
     /// Time when the key was created
@@ -61,7 +142,8 @@ impl std::fmt::Debug for KeyInfo {
                 st.field("public_key", &error);
             }
         }
-        st.field("status", &self.status)
+        st.field("kem", &self.key_config.kem())
+            .field("status", &self.status)
             .field("created_at", &DateTime::<Utc>::from(self.created_at))
             .field("active_at", &DateTime::<Utc>::from(self.active_at))
             .field("stale_at", &DateTime::<Utc>::from(self.stale_at))

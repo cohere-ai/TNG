@@ -8,6 +8,7 @@ use std::{
 
 use prost::Message;
 use serf::net::stream_layer::{Listener, StreamLayer};
+use zeroize::{Zeroize as _, Zeroizing};
 
 use crate::tunnel::{
     egress::protocol::ohttp::security::key_manager::{
@@ -34,8 +35,14 @@ async fn send_keyset(conn: &mut impl serf::net::Connection, keys: &[KeyInfo]) ->
                 .ok()
         })
         .collect();
-    let exchange = key_update::pb::KeySetExchange { keys: pb_keys };
-    let buf = exchange.encode_to_vec();
+    let mut exchange = key_update::pb::KeySetExchange { keys: pb_keys };
+    let buf = Zeroizing::new(exchange.encode_to_vec());
+    // The message holds the seeds; zeroize its copies (best effort, like the buffer above).
+    for key in &mut exchange.keys {
+        if let Some(key_config) = &mut key.key_config {
+            key_config.seed.zeroize();
+        }
+    }
     let len = buf.len() as u32;
     conn.write_all(&len.to_be_bytes()).await?;
     conn.write_all(&buf).await?;
@@ -53,7 +60,7 @@ async fn recv_keyset(conn: &mut impl serf::net::Connection) -> io::Result<Vec<Ke
             format!("peer keyset size ({len} bytes) exceeds maximum ({MAX_KEYSET_SIZE} bytes)"),
         ));
     }
-    let mut buf = vec![0u8; len as usize];
+    let mut buf = Zeroizing::new(vec![0u8; len as usize]);
     conn.read_exact(&mut buf).await?;
     let exchange = key_update::pb::KeySetExchange::decode(buf.as_slice())
         .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
@@ -98,8 +105,7 @@ fn merge_keys_into(
         if now < key_info.expire_at {
             if let Ok(pkd) = key_info.key_config.public_key_data() {
                 if !own_pkds.contains(&pkd) && !peer_keys.contains_key(&pkd) {
-                    let has_private_key = key_info.key_config.dangerous_sk().is_some();
-                    tracing::debug!(?pkd, has_private_key, "new peer key");
+                    tracing::debug!(?pkd, "new peer key");
                     new_key_count += 1;
                 }
                 if !own_pkds.contains(&pkd) {
@@ -229,7 +235,9 @@ impl<S: StreamLayer> Listener for KeyExchangeListener<S> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::tunnel::egress::protocol::ohttp::security::key_manager::{KeyInfo, KeyStatus};
+    use crate::tunnel::egress::protocol::ohttp::security::key_manager::{
+        generate_key, KeyInfo, KeyStatus,
+    };
     use std::collections::{HashMap, HashSet};
     use std::time::{Duration, SystemTime};
 
@@ -277,19 +285,13 @@ mod tests {
         }
     }
 
-    fn make_test_key_info(key_id: u8) -> KeyInfo {
-        let key_config = ohttp::KeyConfig::new(
-            key_id,
-            ohttp::hpke::Kem::X25519Sha256,
-            vec![ohttp::SymmetricSuite::new(
-                ohttp::hpke::Kdf::HkdfSha256,
-                ohttp::hpke::Aead::Aes128Gcm,
-            )],
-        )
-        .expect("failed to create test key config");
+    fn make_test_key_info(key_id: u8, kem: ohttp::hpke::Kem) -> KeyInfo {
+        let (seed, key_config) =
+            generate_key(key_id, kem).expect("failed to create test key config");
         let now = SystemTime::now();
         KeyInfo {
             key_config,
+            seed,
             status: KeyStatus::Active,
             created_at: now,
             active_at: now,
@@ -302,18 +304,15 @@ mod tests {
     async fn test_send_recv_keyset_roundtrip() {
         let (mut sender, mut receiver) = MockConn::pair();
 
-        let original_keys = vec![make_test_key_info(1), make_test_key_info(2)];
+        let original_keys = vec![
+            make_test_key_info(1, ohttp::hpke::Kem::X25519Sha256),
+            make_test_key_info(2, ohttp::hpke::Kem::X25519Sha256),
+        ];
         let expect: Vec<_> = original_keys
             .iter()
             .map(|ki| {
                 let pkd = ki.key_config.public_key_data().unwrap();
-                let pem = ki
-                    .key_config
-                    .dangerous_sk()
-                    .unwrap()
-                    .serialize_to_pkcs8_pem()
-                    .unwrap();
-                (pkd, pem)
+                (pkd, ki.key_config.kem(), ki.seed.as_bytes().to_vec())
             })
             .collect();
 
@@ -328,13 +327,7 @@ mod tests {
             .iter()
             .map(|ki| {
                 let pkd = ki.key_config.public_key_data().unwrap();
-                let pem = ki
-                    .key_config
-                    .dangerous_sk()
-                    .unwrap()
-                    .serialize_to_pkcs8_pem()
-                    .unwrap();
-                (pkd, pem)
+                (pkd, ki.key_config.kem(), ki.seed.as_bytes().to_vec())
             })
             .collect();
         assert_eq!(expect, got);
@@ -343,7 +336,10 @@ mod tests {
     #[test]
     fn test_merge_stores_correct_keys() {
         let mut store = HashMap::new();
-        let keys = vec![make_test_key_info(1), make_test_key_info(2)];
+        let keys = vec![
+            make_test_key_info(1, ohttp::hpke::Kem::X25519Sha256),
+            make_test_key_info(2, ohttp::hpke::Kem::X25519Sha256),
+        ];
         let expected_pkds: HashSet<_> = keys
             .iter()
             .map(|k| k.key_config.public_key_data().unwrap())
@@ -360,7 +356,7 @@ mod tests {
     #[test]
     fn test_merge_rejects_expired_keys() {
         let mut store = HashMap::new();
-        let mut expired = make_test_key_info(1);
+        let mut expired = make_test_key_info(1, ohttp::hpke::Kem::X25519Sha256);
         expired.expire_at = SystemTime::now() - Duration::from_secs(1);
 
         let added = merge_keys_into(&mut store, vec![expired], &HashSet::new());
@@ -372,7 +368,7 @@ mod tests {
     #[test]
     fn test_merge_skips_own_keys() {
         let mut store = HashMap::new();
-        let own_key = make_test_key_info(1);
+        let own_key = make_test_key_info(1, ohttp::hpke::Kem::X25519Sha256);
         let own_pkds: HashSet<_> = [own_key.key_config.public_key_data().unwrap()].into();
 
         let added = merge_keys_into(&mut store, vec![own_key], &own_pkds);
@@ -384,7 +380,7 @@ mod tests {
     #[test]
     fn test_merge_deduplicates() {
         let mut store = HashMap::new();
-        let key = make_test_key_info(1);
+        let key = make_test_key_info(1, ohttp::hpke::Kem::X25519Sha256);
         let key_pkd = key.key_config.public_key_data().unwrap();
 
         merge_keys_into(&mut store, vec![key.clone()], &HashSet::new());

@@ -5,6 +5,7 @@ pub mod pb {
 use anyhow::{anyhow, Context};
 use prost_types::Timestamp;
 use std::time::SystemTime;
+use zeroize::Zeroizing;
 
 use crate::tunnel::egress::protocol::ohttp::security::key_manager::{self};
 
@@ -15,28 +16,21 @@ impl TryFrom<key_manager::KeyInfo> for pb::KeyInfo {
 
     fn try_from(value: key_manager::KeyInfo) -> Result<Self, Self::Error> {
         Ok(Self {
-            key_config: Some(value.key_config.try_into()?),
+            key_config: Some(pb::KeyConfig {
+                key_id: value.key_config.key_id().into(),
+                kem: u16::from(value.key_config.kem()).into(),
+                symmetric: value
+                    .key_config
+                    .symmetric()
+                    .iter()
+                    .map(Into::into)
+                    .collect(),
+                seed: value.seed.as_bytes().to_vec(),
+            }),
             status: value.status as i32,
             created_at: Some(Self::system_time_to_timestamp(value.created_at)),
             stale_at: Some(Self::system_time_to_timestamp(value.stale_at)),
             expire_at: Some(Self::system_time_to_timestamp(value.expire_at)),
-        })
-    }
-}
-
-impl TryFrom<ohttp::KeyConfig> for pb::KeyConfig {
-    type Error = anyhow::Error;
-
-    fn try_from(value: ohttp::KeyConfig) -> Result<Self, Self::Error> {
-        Ok(Self {
-            key_id: value.key_id() as u32,
-            kem: value.kem() as i32,
-            symmetric: value.symmetric().iter().map(Into::into).collect(),
-            sk: value
-                .dangerous_sk()
-                .context("missing private key in the key config")?
-                .serialize_to_pkcs8_pem()
-                .context("failed to serialize private key to pkcs8 pem")?,
         })
     }
 }
@@ -62,11 +56,12 @@ impl TryFrom<pb::KeyInfo> for key_manager::KeyInfo {
     type Error = anyhow::Error;
 
     fn try_from(value: pb::KeyInfo) -> Result<Self, Self::Error> {
-        let key_config = value
-            .key_config
-            .ok_or_else(|| anyhow!("missing key_config field"))?
-            .try_into()
-            .context("failed to convert KeyConfig")?;
+        let (key_config, seed) = key_config_from_pb(
+            value
+                .key_config
+                .ok_or_else(|| anyhow!("missing key_config field"))?,
+        )
+        .context("failed to convert KeyConfig")?;
 
         let status = value.status.try_into().context("invalid KeyStatus")?;
 
@@ -79,6 +74,7 @@ impl TryFrom<pb::KeyInfo> for key_manager::KeyInfo {
 
         Ok(Self {
             key_config,
+            seed,
             status,
             created_at,
             active_at: created_at,
@@ -87,30 +83,33 @@ impl TryFrom<pb::KeyInfo> for key_manager::KeyInfo {
         })
     }
 }
-impl TryFrom<pb::KeyConfig> for ohttp::KeyConfig {
-    type Error = anyhow::Error;
+/// Rebuild a peer's key from its seed.
+fn key_config_from_pb(
+    mut value: pb::KeyConfig,
+) -> anyhow::Result<(ohttp::KeyConfig, key_manager::KeySeed)> {
+    // Take the seed first, so that the message's copy is zeroized on every path.
+    let seed = key_manager::KeySeed::from_bytes(&Zeroizing::new(std::mem::take(&mut value.seed)))?;
 
-    fn try_from(value: pb::KeyConfig) -> Result<Self, Self::Error> {
-        let key_id = u8::try_from(value.key_id)
-            .with_context(|| format!("key_id {} out of range for u8", value.key_id))?;
+    let key_id = u8::try_from(value.key_id)
+        .with_context(|| format!("key_id {} out of range for u8", value.key_id))?;
 
-        let kem_value = u16::try_from(value.kem)
-            .with_context(|| format!("kem value {} out of range for u16", value.kem))?;
-        let kem = ohttp::hpke::Kem::try_from(kem_value)
-            .with_context(|| anyhow!("unsupported KEM algorithm ID: {}", kem_value))?;
+    let kem_value = u16::try_from(value.kem)
+        .with_context(|| format!("kem value {} out of range for u16", value.kem))?;
+    let kem = ohttp::hpke::Kem::try_from(kem_value)
+        .with_context(|| anyhow!("unsupported KEM algorithm ID: {}", kem_value))?;
 
-        let symmetric = value
-            .symmetric
-            .into_iter()
-            .map(|s| s.try_into())
-            .collect::<Result<Vec<_>, _>>()
-            .context("failed to parse symmetric suites")?;
+    let symmetric = value
+        .symmetric
+        .into_iter()
+        .map(|s| s.try_into())
+        .collect::<Result<Vec<_>, _>>()
+        .context("failed to parse symmetric suites")?;
 
-        let key_config = ohttp::KeyConfig::new_from_pkcs8_pem(key_id, kem, symmetric, &value.sk)
-            .context("failed to construct KeyConfig from PKCS#8")?;
+    let key_config = seed
+        .derive_key_config(key_id, kem, symmetric)
+        .context("failed to derive KeyConfig from seed")?;
 
-        Ok(key_config)
-    }
+    Ok((key_config, seed))
 }
 
 impl TryFrom<pb::SymmetricSuite> for ohttp::SymmetricSuite {
