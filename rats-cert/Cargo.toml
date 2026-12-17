@@ -31,10 +31,8 @@ protobuf = {workspace = true, optional = true}
 rand = "0.8.5"
 regorus = {workspace = true, optional = true}
 reqwest = {workspace = true, optional = true}
-ring = {workspace = true, optional = true}
 rsa = {workspace = true, optional = true}
 rustls-pki-types = {workspace = true, optional = true}
-rustls-webpki = {workspace = true, optional = true}
 serde = {workspace = true}
 serde_bytes = {workspace = true}
 serde_json = {workspace = true}
@@ -58,6 +56,7 @@ zeroize = {workspace = true}
 # Exactly one backend per target: jsonwebtoken panics when both are compiled in and no provider
 # is installed. The builtin AS (via Trustee and `ear`) already enables aws-lc on native.
 jsonwebtoken = {workspace = true, features = ["aws_lc_rs"]}
+rustls-webpki = {workspace = true, optional = true, features = ["aws-lc-rs"]}
 time = {workspace = true, features = ["std"]}
 tokio = {workspace = true, default-features = true, features = ["fs"]}
 tonic = {workspace = true, default-features = false, features = ["codegen", "channel"], optional = true}
@@ -65,6 +64,7 @@ tonic = {workspace = true, default-features = false, features = ["codegen", "cha
 [target.'cfg(all(target_arch = "wasm32", target_vendor = "unknown", target_os = "unknown"))'.dependencies]
 # aws-lc is C and does not build for the browser.
 jsonwebtoken = {workspace = true, features = ["rust_crypto"]}
+rustls-webpki = {workspace = true, optional = true, features = ["ring"]}
 time = {workspace = true, features = ["std", "wasm-bindgen"]}
 tokio = {workspace = true, default-features = false}
 tokio_with_wasm = {workspace = true}
@@ -162,6 +162,7 @@ default = ["crypto-rustcrypto", "attester-coco", "verifier-coco", "attester-ita"
 
 [dev-dependencies]
 ctor = {workspace = true}
+rustls = {workspace = true, features = ["aws_lc_rs"]}
 # Tests build signing keys from PEM; the non-test build only needs JWK/RSA-component keys.
 jsonwebtoken = {workspace = true, features = ["use_pem"]}
 rayon = {workspace = true}

@@ -1,8 +1,4 @@
 use anyhow::{Context as _, Result};
-use rats_cert::{
-    cert::create::generate_key_carrier_cert,
-    crypto::{AsymmetricAlgo, HashAlgo},
-};
 use std::{pin::Pin, sync::Arc};
 
 use crate::{
@@ -12,6 +8,7 @@ use crate::{
     tunnel::utils::{
         maybe_cached::{Expire, MaybeCached},
         runtime::TokioRuntime,
+        rustls_config::new_ml_dsa_cert,
     },
 };
 
@@ -45,21 +42,7 @@ impl CertManager {
     async fn fetch_new_cert(attest_ctx: &AttestContext) -> Result<(AttestedKey, Expire)> {
         tracing::debug!("Generate new rats-tls key-carrier certificate");
 
-        let (der_cert, privkey, not_after) = generate_key_carrier_cert(
-            "CN=TNG,O=Inclavare Containers",
-            HashAlgo::Sha256,
-            AsymmetricAlgo::P256,
-        )?;
-
-        let crypto_provider = rustls::crypto::CryptoProvider::get_default()
-            .context("rustls crypto provider not installed")?;
-        let certified_key = rustls::sign::CertifiedKey::new(
-            vec![rustls::pki_types::CertificateDer::from(der_cert)],
-            crypto_provider.key_provider.load_private_key(
-                rustls_pemfile::private_key(&mut privkey.as_bytes())?
-                    .context("No private key found")?,
-            )?,
-        );
+        let (certified_key, not_after) = new_ml_dsa_cert("TNG", time::Duration::hours(6))?;
 
         let spki = spki_from_certified_key(&certified_key)?;
         let (prepared, prepared_expire) = attest_ctx
@@ -193,8 +176,9 @@ pub(crate) mod tests {
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 10)]
-    async fn test_key_carrier_cert_has_no_dice_evidence() -> Result<()> {
-        use rats_cert::cert::verify::CertVerifier;
+    async fn test_key_carrier_cert_is_ml_dsa_without_dice_evidence() -> Result<()> {
+        use rats_cert::cert::dice::extensions::OID_TCG_DICE_TAGGED_EVIDENCE;
+        use x509_cert::der::{oid::ObjectIdentifier, Decode as _};
 
         run_test_with_tokio_runtime(|runtime| async move {
             let (aa_addr, _listener) = dummy_aa();
@@ -211,21 +195,17 @@ pub(crate) mod tests {
 
             let attested_key = cert_manager.get_latest_cert().await?;
             let cert_der = attested_key.cert.cert.first().expect("cert chain is empty");
-            assert!(
-                cert_der.len() < 2048,
-                "key-carrier cert should be a few hundred bytes, got {}",
-                cert_der.len()
+            let cert = x509_cert::Certificate::from_der(cert_der.as_ref())?;
+            assert_eq!(
+                cert.tbs_certificate.subject_public_key_info.algorithm.oid,
+                ObjectIdentifier::new_unwrap("2.16.840.1.101.3.4.3.18") // ML-DSA-65
             );
-            match CertVerifier::new().verify_der(cert_der.as_ref()).await {
-                Ok(_) => bail!("key-carrier cert must not carry DICE evidence"),
-                Err(e) => {
-                    let msg = format!("{e:?}");
-                    assert!(
-                        msg.contains("CertExtractExtensionFailed") || msg.contains("extension"),
-                        "unexpected verify error: {msg}"
-                    );
-                }
-            }
+            assert!(!cert
+                .tbs_certificate
+                .extensions
+                .unwrap_or_default()
+                .iter()
+                .any(|ext| ext.extn_id == OID_TCG_DICE_TAGGED_EVIDENCE));
 
             Ok(())
         })

@@ -27,3 +27,10 @@ mod tests {
             .init();
     }
 }
+
+/// reqwest uses the process's default rustls provider, which TNG installs at startup.
+#[cfg(test)]
+#[ctor::ctor]
+fn install_crypto_provider() {
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
+}

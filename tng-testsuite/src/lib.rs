@@ -29,7 +29,7 @@ pub async fn run_test(tasks: Vec<Box<dyn Task>>) -> Result<()> {
         BIN_TEST_LOG_RELOAD_HANDLE
             .get_or_init(|| async {
                 // Initialize rustls crypto provider
-                rustls::crypto::ring::default_provider()
+                rustls::crypto::aws_lc_rs::default_provider()
                     .install_default()
                     .expect("Failed to install rustls crypto provider");
 

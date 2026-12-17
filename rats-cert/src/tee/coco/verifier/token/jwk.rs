@@ -14,10 +14,19 @@ use jsonwebtoken::{decode, decode_header, jwk, Algorithm, DecodingKey, Header, V
 use reqwest::Url;
 use rustls_pki_types::pem::PemObject;
 use rustls_pki_types::{CertificateDer, TrustAnchor, UnixTime};
-use rustls_webpki::ring::{
-    ECDSA_P256_SHA256, ECDSA_P256_SHA384, ECDSA_P384_SHA256, ECDSA_P384_SHA384,
-    RSA_PKCS1_2048_8192_SHA256, RSA_PKCS1_2048_8192_SHA384, RSA_PKCS1_2048_8192_SHA512,
-};
+// aws-lc-rs on native, ring in the browser, where aws-lc doesn't build.
+#[cfg(not(all(
+    target_arch = "wasm32",
+    target_vendor = "unknown",
+    target_os = "unknown"
+)))]
+use rustls_webpki::aws_lc_rs as webpki_algs;
+#[cfg(all(
+    target_arch = "wasm32",
+    target_vendor = "unknown",
+    target_os = "unknown"
+))]
+use rustls_webpki::ring as webpki_algs;
 use rustls_webpki::{EndEntityCert, ALL_VERIFICATION_ALGS};
 use serde::Deserialize;
 use serde_json::Value;
@@ -27,6 +36,10 @@ use std::str::FromStr;
 #[cfg(unix)]
 use std::time::Duration;
 use thiserror::Error;
+use webpki_algs::{
+    ECDSA_P256_SHA256, ECDSA_P256_SHA384, ECDSA_P384_SHA256, ECDSA_P384_SHA384,
+    RSA_PKCS1_2048_8192_SHA256, RSA_PKCS1_2048_8192_SHA384, RSA_PKCS1_2048_8192_SHA512,
+};
 use x509_cert::der::{Decode, DecodePem, Encode};
 use x509_cert::Certificate;
 
@@ -319,7 +332,6 @@ impl JwkAttestationTokenVerifier {
             intermediates.push(CertificateDer::from(der));
         }
 
-        // Use ring signature algorithms
         let supported_algs = &[
             ECDSA_P256_SHA256,
             ECDSA_P256_SHA384,
