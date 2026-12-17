@@ -126,6 +126,11 @@ impl OhttpServerApi {
             .read_exact(&mut first_byte)
             .await
             .map_err(ohttp::Error::from)?;
+        // The header is KeyID (1 byte), then the KEM, KDF and AEAD IDs (2 bytes each).
+        self.metrics.record_request(
+            u16::from_be_bytes([ohttp_header[1], ohttp_header[2]]),
+            u16::from_be_bytes([ohttp_header[5], ohttp_header[6]]),
+        );
         let (response_read, response_write) = tokio::io::duplex(OHTTP_STREAM_BUFFER_SIZE);
         let server_response = plain_text.response(response_write.compat())?;
 

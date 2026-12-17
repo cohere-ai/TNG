@@ -13,7 +13,7 @@ use crate::{
             stream_manager::NextStream,
         },
         ra_context::RaContext,
-        service_metrics::AttestationMetrics,
+        service_metrics::{AttestationMetrics, OhttpMetrics},
         stream::CommonStreamTrait,
         utils::runtime::TokioRuntime,
     },
@@ -52,6 +52,7 @@ impl TrustedStreamManager {
     pub async fn new(
         common_args: &CommonArgs,
         attestation_metrics: AttestationMetrics,
+        ohttp_metrics: OhttpMetrics,
         runtime: TokioRuntime,
     ) -> Result<Self> {
         if common_args.ohttp.is_some() && common_args.ra_args.verify.is_some() {
@@ -70,7 +71,13 @@ impl TrustedStreamManager {
             decoder: match &common_args.ohttp {
                 // Note that ohttp.allow_non_tng_traffic_regexes is handled by TransportLayer so we don't need to handle it here.
                 Some(ohttp) => Box::new(
-                    OHttpStreamDecoder::new(ra_context, ohttp.clone(), runtime.clone()).await?,
+                    OHttpStreamDecoder::new(
+                        ra_context,
+                        ohttp.clone(),
+                        ohttp_metrics,
+                        runtime.clone(),
+                    )
+                    .await?,
                 ),
                 None => Box::new(RatsTlsStreamDecoder::new(ra_context, runtime.clone()).await?),
             },
@@ -131,8 +138,13 @@ mod tests {
                 "ohttp": {},
                 "verify": {"as_addr": "http://127.0.0.1:8080/", "policy_ids": ["default"]}
             }))?;
-            let Err(error) =
-                TrustedStreamManager::new(&common_args, AttestationMetrics::noop(), runtime).await
+            let Err(error) = TrustedStreamManager::new(
+                &common_args,
+                AttestationMetrics::noop(),
+                OhttpMetrics::noop(),
+                runtime,
+            )
+            .await
             else {
                 bail!("egress started with 'verify' and 'ohttp'");
             };
