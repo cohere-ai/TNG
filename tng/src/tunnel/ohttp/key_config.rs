@@ -13,9 +13,14 @@ impl PublicKeyData {
     }
 }
 
+/// Prints a short stand-in for the key in logs and errors. An X-Wing key is 1,216 bytes, which
+/// would be 2,432 characters of hex.
 impl std::fmt::Debug for PublicKeyData {
     fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
-        write!(f, "{}", hex::encode(&self.0))
+        use sha2::Digest as _;
+        let digest = sha2::Sha256::digest(&self.0);
+        let fingerprint = hex::encode(&digest[..8]);
+        write!(f, "sha256:{fingerprint} ({} bytes)", self.0.len())
     }
 }
 

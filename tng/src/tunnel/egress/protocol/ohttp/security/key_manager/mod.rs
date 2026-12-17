@@ -12,7 +12,7 @@ use std::time::SystemTime;
 use anyhow::{anyhow, bail, Result};
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
-use ohttp::hpke::{Aead, Kdf, Kem};
+use ohttp::hpke::{Kdf, Kem};
 use zeroize::Zeroizing;
 
 pub mod callback_manager;
@@ -20,11 +20,12 @@ pub mod file;
 pub mod peer_shared;
 pub mod self_generated;
 
-/// The KEMs that each key rotation creates a key for.
-pub const KEMS: [Kem; 1] = [Kem::X25519Sha256];
+/// The KEMs that each key rotation creates a key for. X25519 stays for clients that don't
+/// support X-Wing, including TNG ingresses up to 1.10.0.
+pub const KEMS: [Kem; 2] = [Kem::X25519Sha256, Kem::XWing];
 
 pub(crate) fn symmetric_suites() -> Vec<ohttp::SymmetricSuite> {
-    [Aead::ChaCha20Poly1305, Aead::Aes256Gcm, Aead::Aes128Gcm]
+    crate::tunnel::ohttp::AEADS
         .into_iter()
         .map(|aead| ohttp::SymmetricSuite::new(Kdf::HkdfSha256, aead))
         .collect()
@@ -33,7 +34,7 @@ pub(crate) fn symmetric_suites() -> Vec<ohttp::SymmetricSuite> {
 /// The random seed that a key pair is derived from, with HPKE's DeriveKeyPair (RFC 9180).
 ///
 /// The seed is as secret as the private key: it is zeroized on drop, never printed, and only
-/// sent to peers over the attested channel. 32 bytes is Nsk for X25519.
+/// sent to peers over the attested channel. 32 bytes is Nsk for both X25519 and X-Wing.
 #[derive(Clone)]
 pub struct KeySeed(Arc<Zeroizing<[u8; KeySeed::LEN]>>);
 

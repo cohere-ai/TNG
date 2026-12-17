@@ -47,6 +47,7 @@ message KeyConfig {
 enum Kem {
   KEM_RESERVED = 0;
   X25519_SHA256 = 32;
+  X_WING = 25722; // 0x647a
 }
 
 message SymmetricSuite {

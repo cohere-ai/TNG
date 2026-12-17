@@ -61,6 +61,31 @@ const DEFAULT_KEY_CONFIG_REFRESH_SECOND: u64 = 5 * 60; // 5 minutes
 const DEFAULT_KEY_REFRESH_BEFORE_EXPIRY_SECONDS: u64 = 0;
 const KEY_CONFIG_IDLE_TIMEOUT: Duration = Duration::from_secs(60 * 60);
 
+/// The KEMs this ingress encrypts to, most preferred first: X-Wing, a post-quantum hybrid, then
+/// X25519. The server's list order doesn't matter.
+const KEM_PREFERENCE: [ohttp::hpke::Kem; 2] =
+    [ohttp::hpke::Kem::XWing, ohttp::hpke::Kem::X25519Sha256];
+
+/// Whether this ingress encrypts to `config`: its first symmetric suite, which the OHTTP client
+/// always seals with, must use one of [`AEADS`](crate::tunnel::ohttp::AEADS).
+fn is_usable(config: &ohttp::KeyConfig) -> bool {
+    config
+        .symmetric()
+        .first()
+        .is_some_and(|suite| crate::tunnel::ohttp::AEADS.contains(&suite.aead()))
+}
+
+/// Picks the server key config to encrypt to: the first KEM in [`KEM_PREFERENCE`] that the
+/// server offers. Configs that fail [`is_usable`] are skipped, and so are KEMs outside the list,
+/// which TNG egresses never offer.
+fn select_key_config(key_configs: &[ohttp::KeyConfig]) -> Option<&ohttp::KeyConfig> {
+    KEM_PREFERENCE.iter().find_map(|kem| {
+        key_configs
+            .iter()
+            .find(|config| config.kem() == *kem && is_usable(config))
+    })
+}
+
 pub struct OHttpClient {
     inner: Arc<OHttpClientInner>,
     key_store_value: MaybeCached<KeyStoreValue, TngError>,
@@ -322,9 +347,18 @@ impl OHttpClientInner {
             self.refresh_before_expiry,
         );
 
+        let server_key_config_list = KeyConfig::decode_list(&verified.encoded_key_config_list)?;
+        if select_key_config(&server_key_config_list)
+            .is_some_and(|config| config.kem() != ohttp::hpke::Kem::XWing)
+        {
+            tracing::warn!(
+                base_url = %self.base_url,
+                "The egress offers no usable X-Wing key, so requests use classical X25519"
+            );
+        }
         Ok((
             KeyStoreValue {
-                server_key_config_list: KeyConfig::decode_list(&verified.encoded_key_config_list)?,
+                server_key_config_list,
                 server_attestation_result: verified.attestation,
             },
             expire,
@@ -343,14 +377,15 @@ impl OHttpClientInner {
         let bhttp_encoder = BhttpEncoder::from_request(request);
 
         // Encrypt to get the ohttp message
-        let mut key_config = server_key_config_list
-            .first()
+        let mut key_config = select_key_config(server_key_config_list)
             .context("No key config found")
             .map_err(TngError::ClientSelectHpkeConfigurationFailed)?
             .clone();
 
         tracing::debug!(
             public_key = ?key_config.public_key_data(),
+            kem = ?key_config.kem(),
+            aead = ?key_config.symmetric().first().map(|suite| suite.aead()),
             "Encrypting request with HPKE key"
         );
 
@@ -574,6 +609,29 @@ fn adjust_expire_for_early_refresh(expire: Expire, refresh_before_expiry: Durati
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn select_key_config_follows_kem_preference_and_skips_unaccepted_aeads() {
+        use ohttp::hpke::{Aead, Kdf, Kem};
+        let config = |key_id, kem, aead| {
+            let suite = ohttp::SymmetricSuite::new(Kdf::HkdfSha256, aead);
+            ohttp::KeyConfig::new(key_id, kem, vec![suite]).unwrap()
+        };
+        let selected = |list: &[ohttp::KeyConfig]| select_key_config(list).map(|c| c.key_id());
+        let x25519 = config(0, Kem::X25519Sha256, Aead::ChaCha20Poly1305);
+        let x_wing = config(1, Kem::XWing, Aead::Aes256Gcm);
+        let p256 = config(2, Kem::P256Sha256, Aead::ChaCha20Poly1305);
+        let x_wing_aes_128 = config(3, Kem::XWing, Aead::Aes128Gcm);
+
+        assert_eq!(selected(&[x25519.clone(), x_wing.clone()]), Some(1));
+        assert_eq!(selected(&[x_wing, x25519.clone()]), Some(1));
+        assert_eq!(selected(&[p256.clone(), x25519.clone()]), Some(0));
+        assert_eq!(selected(&[x_wing_aes_128.clone(), x25519]), Some(0));
+        // A KEM outside the preference list is never used.
+        assert_eq!(selected(&[p256]), None);
+        assert_eq!(selected(&[x_wing_aes_128]), None);
+        assert_eq!(selected(&[]), None);
+    }
 
     #[test]
     fn test_adjust_expire_no_expire_unchanged() {
