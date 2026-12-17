@@ -81,7 +81,7 @@ impl UpstreamErrorRelay {
     /// response whose status has a rule. A TNG peer's error is never relayed.
     pub(super) fn response(&self, error: &TngError) -> Option<Response> {
         let upstream = error.upstream_error_response()?;
-        let body = upstream.body()?;
+        let body = upstream.body.as_deref()?;
         let status = upstream.status()?;
         let rule = self.rules.get(&status)?;
 
@@ -90,15 +90,11 @@ impl UpstreamErrorRelay {
             RelayBody::Raw => {
                 let mut response = (status, body.to_owned()).into_response();
                 // Any other content type falls back to the text/plain of a string body.
-                if let Some(json) = upstream
-                    .headers()
-                    .get(header::CONTENT_TYPE)
-                    .filter(|value| {
-                        value.to_str().is_ok_and(|value| {
-                            value.to_ascii_lowercase().starts_with("application/json")
-                        })
+                if let Some(json) = upstream.headers.get(header::CONTENT_TYPE).filter(|value| {
+                    value.to_str().is_ok_and(|value| {
+                        value.to_ascii_lowercase().starts_with("application/json")
                     })
-                {
+                }) {
                     response
                         .headers_mut()
                         .insert(header::CONTENT_TYPE, json.clone());
@@ -109,7 +105,7 @@ impl UpstreamErrorRelay {
 
         let headers = response.headers_mut();
         for name in &rule.headers {
-            for value in upstream.headers().get_all(name) {
+            for value in upstream.headers.get_all(name) {
                 headers.append(name, value.clone());
             }
         }

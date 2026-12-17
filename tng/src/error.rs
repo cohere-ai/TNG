@@ -196,8 +196,9 @@ pub struct UpstreamErrorResponse {
     detail: String,
     /// The upstream body, truncated, when the upstream is not a TNG peer.
     /// `None` when the body is a TNG `ErrorResponse`.
-    body: Option<String>,
-    headers: http::HeaderMap,
+    pub(crate) body: Option<String>,
+    /// The upstream response's headers.
+    pub(crate) headers: http::HeaderMap,
     #[source]
     source: reqwest::Error,
 }
@@ -205,15 +206,6 @@ pub struct UpstreamErrorResponse {
 impl UpstreamErrorResponse {
     pub(crate) fn status(&self) -> Option<StatusCode> {
         self.source.status()
-    }
-
-    pub(crate) fn headers(&self) -> &http::HeaderMap {
-        &self.headers
-    }
-
-    /// The body, truncated, or `None` if the upstream is a TNG peer.
-    pub(crate) fn body(&self) -> Option<&str> {
-        self.body.as_deref()
     }
 
     /// The upstream status and body to relay to the client: a 4xx from an
