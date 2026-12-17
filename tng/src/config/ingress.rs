@@ -246,6 +246,37 @@ pub struct OHttpArgs {
     #[serde(default)]
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub body_field_headers: Vec<BodyFieldHeader>,
+
+    /// Upstream error statuses the ingress passes on to its client, with the
+    /// chosen response headers.
+    #[serde(default)]
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub relay_upstream_errors: Vec<RelayUpstreamError>,
+}
+
+/// An error status from an upstream that isn't a TNG peer, such as a gateway,
+/// that the ingress passes on to its client instead of its own error.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RelayUpstreamError {
+    /// A 4xx or 5xx status, except 422.
+    pub status: u16,
+    /// Upstream response headers to copy.
+    #[serde(default)]
+    pub headers: Vec<String>,
+    #[serde(default)]
+    pub body: RelayBody,
+}
+
+/// How the body of a relayed upstream error reaches the client.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RelayBody {
+    /// In TNG's error body, as `upstream_body`.
+    #[default]
+    Wrapped,
+    /// Unchanged.
+    Raw,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]

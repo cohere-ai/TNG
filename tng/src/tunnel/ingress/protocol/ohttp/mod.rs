@@ -131,8 +131,12 @@ mod unix_specific_module {
                                     // An error can depend on the routing headers and has no
                                     // `Vary`, so no cache may keep it.
                                     .or_else(|error| {
-                                        let no_store = [(header::CACHE_CONTROL, "no-store")];
-                                        Ok(((no_store, error).into_response(), None))
+                                        let mut response = security_layer.error_response(error);
+                                        response.headers_mut().insert(
+                                            header::CACHE_CONTROL,
+                                            HeaderValue::from_static("no-store"),
+                                        );
+                                        Ok((response, None))
                                     })
                             } else {
                                 security_layer
@@ -158,7 +162,7 @@ mod unix_specific_module {
                                     }
                                     response
                                 }
-                                Err(error) => error.into_response(),
+                                Err(error) => security_layer.error_response(error),
                             })
                         }
                     },

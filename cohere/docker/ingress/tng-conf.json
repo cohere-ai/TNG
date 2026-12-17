@@ -25,7 +25,11 @@
                         "header_name": "x-gateway-model-name"
                     }
                 ],
-                "key_refresh_before_expiry_seconds": 10
+                "key_refresh_before_expiry_seconds": 10,
+                "relay_upstream_errors": [
+                    {"status": 503, "headers": ["retry-after", "x-model-state"], "body": "raw"},
+                    {"status": 409, "headers": ["x-model-state"], "body": "raw"}
+                ]
             },
             "verify": [
                 {

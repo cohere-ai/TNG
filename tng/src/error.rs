@@ -199,12 +199,18 @@ pub struct UpstreamErrorResponse {
     detail: String,
     /// The upstream body, truncated, when the upstream is not a TNG peer.
     /// `None` when the body is a TNG `ErrorResponse`.
-    body: Option<String>,
+    pub(crate) body: Option<String>,
+    /// The upstream response's headers.
+    pub(crate) headers: http::HeaderMap,
     #[source]
     source: reqwest::Error,
 }
 
 impl UpstreamErrorResponse {
+    pub(crate) fn status(&self) -> Option<StatusCode> {
+        self.source.status()
+    }
+
     /// The upstream status and body to relay to the client: a 4xx from an
     /// upstream that is not a TNG peer. A TNG peer's 4xx means the two TNGs
     /// disagree, which the client cannot fix. 422 asks TNG to fetch a new key
@@ -226,6 +232,31 @@ fn upstream_client_error(error: &anyhow::Error) -> Option<(StatusCode, &str)> {
         .chain()
         .find_map(|cause| cause.downcast_ref::<UpstreamErrorResponse>())
         .and_then(UpstreamErrorResponse::client_error)
+}
+
+impl TngError {
+    /// The response from an upstream that caused this error, if any.
+    pub(crate) fn upstream_error_response(&self) -> Option<&UpstreamErrorResponse> {
+        std::iter::successors(Some(self as &dyn std::error::Error), |error| error.source())
+            .find_map(|error| error.downcast_ref::<UpstreamErrorResponse>())
+    }
+
+    /// TNG's error body for this error, with `status`.
+    pub(crate) fn response_with_status(
+        &self,
+        status: StatusCode,
+        upstream_body: Option<String>,
+    ) -> Response {
+        (
+            status,
+            Json(ErrorResponse {
+                code: self.as_ref().to_owned(),
+                message: self.to_string(),
+                upstream_body,
+            }),
+        )
+            .into_response()
+    }
 }
 
 impl IntoResponse for TngError {
@@ -315,15 +346,7 @@ impl IntoResponse for TngError {
             }
         };
 
-        (
-            status,
-            Json(ErrorResponse {
-                code: self.as_ref().to_owned(),
-                message: self.to_string(),
-                upstream_body,
-            }),
-        )
-            .into_response()
+        self.response_with_status(status, upstream_body)
     }
 }
 
@@ -359,6 +382,7 @@ async fn check_error_response(
     response: reqwest::Response,
 ) -> Result<reqwest::Response, anyhow::Error> {
     if let Err(source) = response.error_for_status_ref() {
+        let headers = response.headers().clone();
         let text = response.text().await?;
         // Try to parse the error response as TNG error response
         let (detail, body) = match serde_json::from_str::<ErrorResponse>(&text) {
@@ -374,6 +398,7 @@ async fn check_error_response(
         Err(UpstreamErrorResponse {
             detail,
             body,
+            headers,
             source,
         }
         .into())

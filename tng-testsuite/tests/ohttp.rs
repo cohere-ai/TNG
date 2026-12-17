@@ -502,6 +502,103 @@ async fn test_ingress_mapping_key_config_endpoint_background_check() -> Result<(
     Ok(())
 }
 
+/// An upstream that answers every request with a waker's `503` stands in for a
+/// scaled-down model. The ingress passes it on, with the listed headers, the raw
+/// body and its marker header, instead of its own `500`.
+#[serial]
+#[tokio::test(flavor = "multi_thread", worker_threads = 10)]
+async fn test_ingress_mapping_relay_upstream_errors() -> Result<()> {
+    run_test(vec![
+        FunctionTask {
+            name: "waker".to_owned(),
+            node_type: NodeType::Server,
+            func: Box::new(|token| {
+                // Bound before returning, so the client can't connect before it listens.
+                let listener = std::net::TcpListener::bind("0.0.0.0:30001")?;
+                listener.set_nonblocking(true)?;
+                let listener = tokio::net::TcpListener::from_std(listener)?;
+                Ok(tokio::spawn(async move {
+                    let waker = axum::routing::any(|| async {
+                        (
+                            http::StatusCode::SERVICE_UNAVAILABLE,
+                            [("retry-after", "10"), ("x-model-state", "waking")],
+                            "waking",
+                        )
+                    });
+                    axum::serve(listener, axum::Router::new().fallback(waker))
+                        .with_graceful_shutdown(token.cancelled_owned())
+                        .await?;
+                    Ok(())
+                }))
+            }),
+        }
+        .boxed(),
+        TngInstance::TngClient(
+            r#"
+            {
+                "add_ingress": [
+                    {
+                        "mapping": {
+                            "in": {
+                                "port": 10001
+                            },
+                            "out": {
+                                "host": "192.168.1.1",
+                                "port": 30001
+                            }
+                        },
+                        "ohttp": {
+                            "relay_upstream_errors": [
+                                {
+                                    "status": 503,
+                                    "headers": ["retry-after", "x-model-state"],
+                                    "body": "raw"
+                                }
+                            ]
+                        },
+                        "no_ra": true
+                    }
+                ]
+            }
+            "#,
+        )
+        .boxed(),
+        ShellTask {
+            name: "cold_request".to_owned(),
+            node_type: NodeType::Client,
+            script: r#"
+                set -euo pipefail
+
+                # A proxied request, then a key config fetch, which also keeps no-store.
+                for path in /foo /.well-known/ohttp-gateway; do
+                    code=$(curl -sS -D /tmp/raw_headers -o /tmp/body -w "%{http_code}" \
+                        "http://127.0.0.1:10001$path" -H "Host: example.com")
+                    tr -d '\r' < /tmp/raw_headers > /tmp/headers
+                    [ "$code" = "503" ] && [ "$(cat /tmp/body)" = "waking" ] \
+                        && grep -qix 'retry-after: 10' /tmp/headers \
+                        && grep -qix 'x-model-state: waking' /tmp/headers \
+                        && grep -qix 'x-tng-upstream-relay: 1' /tmp/headers || {
+                        echo "Upstream 503 was not relayed for $path: $code $(cat /tmp/body)"
+                        cat /tmp/headers
+                        exit 1
+                    }
+                done
+                grep -qix 'cache-control: no-store' /tmp/headers || {
+                    echo "Relayed key config error is cacheable"
+                    exit 1
+                }
+            "#
+            .to_owned(),
+            stop_test_on_finish: true,
+            run_in_foreground: false,
+        }
+        .boxed(),
+    ])
+    .await?;
+
+    Ok(())
+}
+
 #[serial]
 #[tokio::test(flavor = "multi_thread", worker_threads = 10)]
 async fn test_ingress_mapping_direct() -> Result<()> {
