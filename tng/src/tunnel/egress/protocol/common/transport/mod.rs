@@ -21,39 +21,42 @@ mod timeout;
 /// Timeout before we receive first byte from peer, This is essential to make it fasts fail quickly when a none tng client is connected to tng server unexpectedly.
 const TRANSPORT_LAYER_READ_FIRST_BYTE_TIMEOUT: Duration = Duration::from_secs(5);
 
+pub(crate) fn resolve_direct_forward_detector(
+    direct_forward: Option<DirectForwardRules>,
+    ohttp: Option<&OHttpArgs>,
+) -> Result<Option<DirectForwardTrafficDetector>> {
+    // For compatibility with older versions
+    let direct_forward = if let Some(ohttp) = ohttp {
+        match (direct_forward, &ohttp.allow_non_tng_traffic_regexes) {
+            (Some(_), Some(_)) => {
+                bail!("Cannot specify both `direct_forward` and `allow_non_tng_traffic_regexes`. The later is deprecated, please use `direct_forward` instead.");
+            }
+            (None, Some(allow_non_tng_traffic_regexes)) => {
+                tracing::warn!("`allow_non_tng_traffic_regexes` is deprecated, please use `direct_forward` instead.");
+                Some(DirectForwardRules::from(
+                    allow_non_tng_traffic_regexes.clone(),
+                ))
+            }
+            (direct_forward, None) => direct_forward,
+        }
+    } else {
+        direct_forward
+    };
+
+    direct_forward
+        .map(DirectForwardTrafficDetector::new)
+        .transpose()
+}
+
 pub struct TransportLayer {
     direct_forward_traffic_detector: Option<DirectForwardTrafficDetector>,
 }
 
 impl TransportLayer {
-    pub fn new(
-        direct_forward: Option<DirectForwardRules>,
-        ohttp: Option<OHttpArgs>,
-    ) -> Result<Self> {
-        // For compatibility with older versions
-        let direct_forward = if let Some(ohttp) = ohttp {
-            match (direct_forward, ohttp.allow_non_tng_traffic_regexes) {
-                (Some(_), Some(_)) => {
-                    bail!("Cannot specify both `direct_forward` and `allow_non_tng_traffic_regexes`. The later is deprecated, please use `direct_forward` instead.");
-                }
-                (None, Some(allow_non_tng_traffic_regexes)) => {
-                    tracing::warn!("`allow_non_tng_traffic_regexes` is deprecated, please use `direct_forward` instead.");
-                    Some(DirectForwardRules::from(allow_non_tng_traffic_regexes))
-                }
-                (direct_forward, None) => direct_forward,
-            }
-        } else {
-            direct_forward
-        };
-
-        let direct_forward_traffic_detector = match direct_forward {
-            Some(direct_forward) => Some(DirectForwardTrafficDetector::new(direct_forward)?),
-            None => None,
-        };
-
-        Ok(Self {
+    pub fn new(direct_forward_traffic_detector: Option<DirectForwardTrafficDetector>) -> Self {
+        Self {
             direct_forward_traffic_detector,
-        })
+        }
     }
 }
 

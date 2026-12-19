@@ -8,10 +8,14 @@ use tracing::Instrument;
 use crate::{
     config::egress::OHttpArgs,
     tunnel::{
-        egress::protocol::ohttp::security::{context::TngStreamContext, server::OhttpServer},
+        egress::{
+            protocol::ohttp::security::{context::TngStreamContext, server::OhttpServer},
+            stream_manager::NextStream,
+        },
         ra_context::RaContext,
+        utils::direct_forward::DirectForwardTrafficDetector,
     },
-    AttestationResult, CommonStreamTrait, TokioRuntime,
+    CommonStreamTrait, TokioRuntime,
 };
 
 mod api;
@@ -29,20 +33,24 @@ impl OHttpSecurityLayer {
     pub async fn new(
         ra_context: Arc<RaContext>,
         ohttp_args: OHttpArgs,
+        direct_forward_detector: Option<DirectForwardTrafficDetector>,
         runtime: TokioRuntime,
     ) -> Result<Self> {
         Ok(Self {
             runtime: runtime.clone(),
-            ohttp_server: OhttpServer::new(ra_context, ohttp_args, runtime).await?,
+            ohttp_server: OhttpServer::new(
+                ra_context,
+                ohttp_args,
+                direct_forward_detector,
+                runtime,
+            )
+            .await?,
         })
     }
     pub async fn handle_stream(
         &self,
         stream: impl CommonStreamTrait,
-        sender: tokio::sync::mpsc::UnboundedSender<(
-            Box<dyn CommonStreamTrait + Sync>,
-            Option<AttestationResult>,
-        )>,
+        sender: tokio::sync::mpsc::UnboundedSender<NextStream>,
     ) -> Result<()> {
         async {
             let app = self
