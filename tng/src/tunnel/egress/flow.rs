@@ -164,7 +164,7 @@ impl EgressFlow {
                 };
 
                 let metrics = metrics.clone();
-                let drain = next_stream.is_secured() && trusted_stream_manager.is_ohttp();
+                let drain = trusted_stream_manager.is_ohttp();
 
                 // Spawn a task to handle the connection
                 let task = {

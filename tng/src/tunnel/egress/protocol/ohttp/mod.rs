@@ -3,18 +3,16 @@ use std::sync::Arc;
 use crate::{
     config::egress::OHttpArgs,
     tunnel::{
-        egress::{
-            protocol::ohttp::security::OHttpSecurityLayer,
-            stream_manager::trusted::{ProtocolStreamDecoder, ProtocolStreamDecoderOutput},
-        },
+        egress::{protocol::ohttp::security::OHttpSecurityLayer, stream_manager::NextStream},
         ra_context::RaContext,
+        utils::direct_forward::DirectForwardTrafficDetector,
     },
     CommonStreamTrait, TokioRuntime,
 };
 
 use anyhow::Result;
 use async_stream::stream;
-use async_trait::async_trait;
+use futures::stream::BoxStream;
 use futures::StreamExt;
 
 pub mod security;
@@ -28,23 +26,27 @@ impl OHttpStreamDecoder {
     pub async fn new(
         ra_context: Arc<RaContext>,
         ohttp_args: OHttpArgs,
+        direct_forward_detector: Option<DirectForwardTrafficDetector>,
         runtime: TokioRuntime,
     ) -> Result<Self> {
         Ok(Self {
             security_layer: Arc::new(
-                OHttpSecurityLayer::new(ra_context, ohttp_args, runtime.clone()).await?,
+                OHttpSecurityLayer::new(
+                    ra_context,
+                    ohttp_args,
+                    direct_forward_detector,
+                    runtime.clone(),
+                )
+                .await?,
             ),
             runtime,
         })
     }
-}
 
-#[async_trait]
-impl ProtocolStreamDecoder for OHttpStreamDecoder {
-    async fn decode_stream(
+    pub async fn decode_stream(
         &self,
         input: Box<dyn CommonStreamTrait + Sync + 'static>,
-    ) -> Result<ProtocolStreamDecoderOutput> {
+    ) -> Result<BoxStream<'static, Result<NextStream>>> {
         let (sender, mut receiver) = tokio::sync::mpsc::unbounded_channel();
 
         // Should be spawned as background task

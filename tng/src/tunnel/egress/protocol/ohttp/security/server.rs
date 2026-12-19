@@ -15,6 +15,7 @@ use tower_http::{
 };
 
 use crate::tunnel::ra_context::RaContext;
+use crate::tunnel::utils::direct_forward::DirectForwardTrafficDetector;
 use crate::{
     config::egress::{CorsConfig, OHttpArgs},
     error::TngError,
@@ -36,6 +37,8 @@ use crate::{
 pub struct OhttpServer {
     /// The API handler instance used for for processing TNG server interfaces
     api: Arc<OhttpServerApi>,
+    /// Optional per-request direct_forward matcher for bypassing OHTTP on matching paths
+    direct_forward_detector: Option<Arc<DirectForwardTrafficDetector>>,
     /// The configuration for the CORS
     cors_layer: Option<CorsLayer>,
 }
@@ -45,10 +48,12 @@ impl OhttpServer {
     pub async fn new(
         ra_context: Arc<RaContext>,
         ohttp_args: OHttpArgs,
+        direct_forward_detector: Option<DirectForwardTrafficDetector>,
         runtime: TokioRuntime,
     ) -> Result<Self> {
         Ok(Self {
             api: Arc::new(OhttpServerApi::new(ra_context, ohttp_args.key, runtime).await?),
+            direct_forward_detector: direct_forward_detector.map(Arc::new),
             cors_layer: match &ohttp_args.cors {
                 Some(cors_config) => Some(Self::construct_cors_layer(cors_config)?),
                 None => None,
@@ -128,14 +133,19 @@ impl OhttpServer {
     pub fn create_routes(&self) -> Router<TngStreamContext> {
         let router = Router::new().fallback({
             let api = Arc::clone(&self.api);
-            move |State(state): State<TngStreamContext>, req| async move {
-                handler(state, api.clone(), req)
-                    .await
-                    .map_err(|error: TngError| {
-                        // Let's log the error before return to client
-                        tracing::error!(?error, "OHTTP server failed to handle request");
-                        error
-                    })
+            let direct_forward_detector = self.direct_forward_detector.clone();
+            move |State(state): State<TngStreamContext>, req| {
+                let api = api.clone();
+                let direct_forward_detector = direct_forward_detector.clone();
+                async move {
+                    handler(state, api, direct_forward_detector, req)
+                        .await
+                        .map_err(|error: TngError| {
+                            // Let's log the error before return to client
+                            tracing::error!(?error, "OHTTP server failed to handle request");
+                            error
+                        })
+                }
             }
         });
 
@@ -160,8 +170,21 @@ impl OhttpServer {
 async fn handler(
     context: TngStreamContext,
     api: Arc<OhttpServerApi>,
+    direct_forward_detector: Option<Arc<DirectForwardTrafficDetector>>,
     request: Request,
 ) -> Result<Response, TngError> {
+    if !request.headers().contains_key(OhttpApi::HEADER_NAME) {
+        if let Some(detector) = &direct_forward_detector {
+            if detector.matches_path(request.uri().path()) {
+                tracing::debug!(
+                    path = request.uri().path(),
+                    "Direct forwarding request (bypassing OHTTP)"
+                );
+                return context.forward_direct_request(request).await;
+            }
+        }
+    }
+
     let ohttp_api = parse_ohttp_api_from_request(&request)?;
 
     match ohttp_api {
