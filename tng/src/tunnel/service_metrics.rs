@@ -21,11 +21,11 @@ impl ServiceMetricsCreator {
         ServiceMetricsCreator(meter_provider)
     }
 
-    pub fn new_service_metrics(
+    pub fn new_ingress_metrics(
         &self,
         attributes: impl Into<IndexMap<String, String>>,
-    ) -> ServiceMetrics {
-        ServiceMetrics::new(&self.0.meter("tng"), attributes.into())
+    ) -> IngressMetrics {
+        IngressMetrics::new(&self.0.meter("tng"), attributes.into())
     }
 
     pub fn new_egress_metrics(
@@ -116,16 +116,14 @@ impl TrafficMetrics {
     }
 }
 
-/// ServiceMetrics is a set of metrics for an ingress service.
-///
-/// This struct is free to be cloned and used anywhere.
+/// Metrics for an ingress service.
 #[derive(Debug, Clone)]
-pub struct ServiceMetrics {
+pub struct IngressMetrics {
     traffic: TrafficMetrics,
     attestation: AttestationMetrics,
 }
 
-impl ServiceMetrics {
+impl IngressMetrics {
     fn new(meter: &Meter, attributes: IndexMap<String, String>) -> Self {
         let attributes = Arc::new(attributes);
         Self {
