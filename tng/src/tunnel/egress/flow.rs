@@ -183,7 +183,11 @@ impl EgressFlow {
                                     .attestation_result()
                                     .map(Cow::Borrowed),
                             };
-                            tracing::info!(?access_log);
+                            if next_stream.is_secured() {
+                                tracing::info!(?access_log);
+                            } else {
+                                tracing::debug!(?access_log);
+                            }
 
                             let downstream = next_stream.into_stream();
 

@@ -163,6 +163,9 @@ impl OhttpServer {
     }
 }
 
+#[derive(Clone, Copy)]
+struct DirectForwarded;
+
 async fn handler(
     context: TngStreamContext,
     api: Arc<OhttpServerApi>,
@@ -176,7 +179,9 @@ async fn handler(
                     path = request.uri().path(),
                     "Direct forwarding request (bypassing OHTTP)"
                 );
-                return context.forward_direct_request(request).await;
+                let mut response = context.forward_direct_request(request).await?;
+                response.extensions_mut().insert(DirectForwarded);
+                return Ok(response);
             }
         }
     }
@@ -237,8 +242,7 @@ pub async fn log_request(
         .headers()
         .get(OhttpApi::HEADER_NAME)
         .and_then(|v| v.to_str().ok())
-        .unwrap_or("unknown")
-        .to_owned();
+        .map(str::to_owned);
 
     let res = next.run(req).await;
 
@@ -250,11 +254,24 @@ pub async fn log_request(
         .and_then(|v| v.to_str().ok())
         .and_then(|s| s.parse::<u64>().ok())
         .unwrap_or(0);
+    let is_direct_forward = res.extensions().get::<DirectForwarded>().is_some();
+    let api_label = if is_direct_forward {
+        "direct_forward"
+    } else {
+        ohttp_api.as_deref().unwrap_or("unknown")
+    };
 
-    tracing::info!(
-        "\"{method} {uri} ({ohttp_api}) {version:?}\" {status} {content_length} {:.2}ms",
-        duration.as_secs_f64() * 1000.0
-    );
+    if is_direct_forward && status.is_success() {
+        tracing::debug!(
+            "\"{method} {uri} ({api_label}) {version:?}\" {status} {content_length} {:.2}ms",
+            duration.as_secs_f64() * 1000.0
+        );
+    } else {
+        tracing::info!(
+            "\"{method} {uri} ({api_label}) {version:?}\" {status} {content_length} {:.2}ms",
+            duration.as_secs_f64() * 1000.0
+        );
+    }
 
     Ok(res)
 }
