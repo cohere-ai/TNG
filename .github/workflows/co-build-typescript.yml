@@ -1,0 +1,50 @@
+name: Cohere Build TypeScript
+
+on:
+  push:
+    branches: [cohere]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  tng-ohttp:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+    defaults:
+      run:
+        working-directory: cohere/typescript/tng-ohttp
+    steps:
+      - uses: actions/checkout@v6
+      - run: |
+          sudo apt-get update
+          sudo apt-get install -y protobuf-compiler libssl-dev pkg-config clang
+      # The end-to-end tests run against an egress built from this commit. rustup takes the
+      # toolchain from rust-toolchain.toml.
+      - name: Build tng
+        working-directory: .
+        run: RUSTFLAGS="--cfg tokio_unstable" cargo build --release -p tng --bin tng
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24
+      - run: npm ci
+      - run: npm test
+      - run: npm run test:e2e
+        env:
+          TNG_BIN: ${{ github.workspace }}/target/release/tng
+      # The package takes TNG's version, like the Python packages.
+      - name: Pack
+        run: |
+          version=$(awk -F'"' '/^version = "/ { print $2; exit }' "$GITHUB_WORKSPACE/Cargo.toml")
+          npm version "$version" --no-git-tag-version
+          npm pack
+      - if: github.event_name != 'pull_request'
+        uses: actions/attest@v4
+        with:
+          subject-path: cohere/typescript/tng-ohttp/*.tgz
+      - uses: actions/upload-artifact@v6
+        with:
+          name: cohere-tng-ohttp
+          path: cohere/typescript/tng-ohttp/*.tgz

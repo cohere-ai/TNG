@@ -19,6 +19,7 @@ jobs:
     outputs:
       version: ${{ steps.info.outputs.version }}
       python-run-id: ${{ steps.wait.outputs.python-run-id }}
+      typescript-run-id: ${{ steps.wait.outputs.typescript-run-id }}
     env:
       GH_TOKEN: ${{ github.token }}
       GH_REPO: ${{ github.repository }}
@@ -59,6 +60,12 @@ jobs:
           )
           [ -n "$python_run_id" ] || { echo "::error::No co-build-python.yml push run on $GITHUB_SHA"; exit 1; }
           echo "python-run-id=$python_run_id" >> "$GITHUB_OUTPUT"
+          typescript_run_id=$(
+            gh run list --repo "$GH_REPO" --commit "$GITHUB_SHA" --event push --workflow co-build-typescript.yml \
+              --limit 1 --json databaseId --jq '.[0].databaseId // empty'
+          )
+          [ -n "$typescript_run_id" ] || { echo "::error::No co-build-typescript.yml push run on $GITHUB_SHA"; exit 1; }
+          echo "typescript-run-id=$typescript_run_id" >> "$GITHUB_OUTPUT"
 
   # Python packages are the ones CI already built for this commit, downloaded from its push run.
   # cohere-tng first since conseel depends on it.
@@ -121,7 +128,15 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: write
+      actions: read
     steps:
+      # The TypeScript package ships only as a release asset for now.
+      - uses: actions/download-artifact@v6
+        with:
+          name: cohere-tng-ohttp
+          path: dist
+          run-id: ${{ needs.check.outputs.typescript-run-id }}
+          github-token: ${{ github.token }}
       - env:
           GH_TOKEN: ${{ github.token }}
           VERSION: ${{ needs.check.outputs.version }}
@@ -139,6 +154,9 @@ jobs:
           - [cohere-tng $VERSION](https://pypi.org/project/cohere-tng/$VERSION/)
           - [conseel $VERSION](https://pypi.org/project/conseel/$VERSION/)
 
+          TypeScript package (preview), attached below:
+          - \`npm install https://github.com/$GITHUB_REPOSITORY/releases/download/v$VERSION/cohere-tng-ohttp-$VERSION.tgz\`
+
           Verify provenance with \`gh attestation verify <image or file> -R $GITHUB_REPOSITORY\`.
           EOF
           )
@@ -147,4 +165,5 @@ jobs:
             --target "$GITHUB_SHA" \
             --title "v$VERSION" \
             --generate-notes \
-            --notes "$notes"
+            --notes "$notes" \
+            dist/*.tgz

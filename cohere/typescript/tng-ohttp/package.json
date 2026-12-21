@@ -1,0 +1,42 @@
+{
+  "name": "cohere-tng-ohttp",
+  "version": "0.0.0-dev",
+  "description": "Seal requests to a TNG egress with OHTTP, and open its streamed responses",
+  "license": "Apache-2.0",
+  "author": "Cohere <support@cohere.com>",
+  "homepage": "https://github.com/cohere-ai/tng",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/cohere-ai/tng.git",
+    "directory": "cohere/typescript/tng-ohttp"
+  },
+  "type": "module",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    }
+  },
+  "files": [
+    "dist",
+    "licenses"
+  ],
+  "engines": {
+    "node": ">=22.18"
+  },
+  "scripts": {
+    "build": "tsc",
+    "prepack": "tsc",
+    "test": "node --test test/unit.test.ts",
+    "test:e2e": "node --test test/e2e.test.ts"
+  },
+  "dependencies": {
+    "@hpke/chacha20poly1305": "1.8.1",
+    "@hpke/core": "1.10.1",
+    "@hpke/hybridkem-x-wing": "0.7.1",
+    "@hpke/ohttp": "0.2.0"
+  },
+  "devDependencies": {
+    "typescript": "5.9.3"
+  }
+}
