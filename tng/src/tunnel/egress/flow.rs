@@ -14,6 +14,7 @@ use crate::config::egress::CommonArgs;
 use crate::tunnel::access_log::AccessLog;
 use crate::tunnel::service_metrics::ServiceMetrics;
 use crate::tunnel::service_metrics::ServiceMetricsCreator;
+use crate::tunnel::service_metrics::TrafficKind;
 use crate::tunnel::utils;
 use crate::tunnel::utils::socket::tcp_connect;
 use crate::{service::RegistedService, tunnel::stream::CommonStreamTrait};
@@ -172,7 +173,9 @@ impl EgressFlow {
 
                     async move {
                         let fut = async {
-                            let active_cx = metrics.new_cx();
+                            let traffic_metrics = metrics
+                                .for_traffic(TrafficKind::from_secured(next_stream.is_secured()));
+                            let active_cx = traffic_metrics.new_cx();
 
                             // Print access log
                             let access_log = AccessLog::Egress {
@@ -203,7 +206,7 @@ impl EgressFlow {
                             .await
                             .context("Failed to connect to upstream")?;
 
-                            let downstream = metrics.new_wrapped_stream(downstream);
+                            let downstream = traffic_metrics.new_wrapped_stream(downstream);
 
                             utils::forward::forward_stream(upstream, downstream).await?;
 

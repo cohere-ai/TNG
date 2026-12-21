@@ -14,6 +14,7 @@ use crate::tunnel::access_log::AccessLog;
 use crate::tunnel::endpoint::TngEndpoint;
 use crate::tunnel::service_metrics::ServiceMetrics;
 use crate::tunnel::service_metrics::ServiceMetricsCreator;
+use crate::tunnel::service_metrics::TrafficKind;
 use crate::tunnel::utils::runtime::TokioRuntime;
 use crate::{service::RegistedService, tunnel::stream::CommonStreamTrait};
 
@@ -153,8 +154,10 @@ impl IngressFlow {
                     tracing::debug!(%src, %dst, via_tunnel, "Acquire connection to upstream");
 
                     // TODO: merge .new_cx() and .new_wrapped_stream()
-                    let active_cx = metrics.new_cx();
-                    let stream = metrics.new_wrapped_stream(stream);
+                    let traffic_metrics =
+                        metrics.for_traffic(TrafficKind::from_secured(via_tunnel));
+                    let active_cx = traffic_metrics.new_cx();
+                    let stream = traffic_metrics.new_wrapped_stream(stream);
 
                     let attestation_result;
                     let forward_stream_task = if !via_tunnel {
