@@ -134,18 +134,14 @@ impl OhttpServer {
         let router = Router::new().fallback({
             let api = Arc::clone(&self.api);
             let direct_forward_detector = self.direct_forward_detector.clone();
-            move |State(state): State<TngStreamContext>, req| {
-                let api = api.clone();
-                let direct_forward_detector = direct_forward_detector.clone();
-                async move {
-                    handler(state, api, direct_forward_detector, req)
-                        .await
-                        .map_err(|error: TngError| {
-                            // Let's log the error before return to client
-                            tracing::error!(?error, "OHTTP server failed to handle request");
-                            error
-                        })
-                }
+            move |State(state): State<TngStreamContext>, req| async move {
+                handler(state, api.clone(), direct_forward_detector.clone(), req)
+                    .await
+                    .map_err(|error: TngError| {
+                        // Let's log the error before return to client
+                        tracing::error!(?error, "OHTTP server failed to handle request");
+                        error
+                    })
             }
         });
 

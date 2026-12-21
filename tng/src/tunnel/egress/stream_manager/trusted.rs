@@ -6,9 +6,7 @@ use crate::{
         attestation_result::AttestationResult,
         egress::{
             protocol::{
-                common::transport::{
-                    resolve_direct_forward_detector, MaybeDirectlyForward, TransportLayer,
-                },
+                common::transport::{MaybeDirectlyForward, TransportLayer},
                 ohttp::OHttpStreamDecoder,
                 rats_tls::RatsTlsStreamDecoder,
             },
@@ -66,31 +64,24 @@ impl TrustedStreamManager {
         let ra_context = Arc::new(
             RaContext::from_ra_args_with_metrics(&ra_args, attestation_metrics, &runtime).await?,
         );
-        let direct_forward_detector = resolve_direct_forward_detector(
+        let mut transport_layer = TransportLayer::new(
             common_args.direct_forward.clone(),
-            common_args.ohttp.as_ref(),
+            common_args.ohttp.clone(),
         )?;
-
-        let (transport_layer, decoder) = match &common_args.ohttp {
-            // For OHTTP egress, evaluate direct_forward per HTTP request inside OhttpServer
-            // instead of once per TCP connection so keep-alive / multiplexed connections cannot
-            // bypass OHTTP or fail OHTTP handshakes after a direct-forwarded request.
-            Some(ohttp) => (
-                TransportLayer::new(None),
-                Decoder::OHttp(
-                    OHttpStreamDecoder::new(
-                        ra_context,
-                        ohttp.clone(),
-                        direct_forward_detector,
-                        runtime.clone(),
-                    )
-                    .await?,
-                ),
+        let decoder = match &common_args.ohttp {
+            // OHTTP matches direct_forward per HTTP request instead of once per TCP connection,
+            // so a reused connection can neither bypass OHTTP nor have its OHTTP requests
+            // forwarded in the clear.
+            Some(ohttp) => Decoder::OHttp(
+                OHttpStreamDecoder::new(
+                    ra_context,
+                    ohttp.clone(),
+                    transport_layer.take_direct_forward_detector(),
+                    runtime.clone(),
+                )
+                .await?,
             ),
-            None => (
-                TransportLayer::new(direct_forward_detector),
-                Decoder::RatsTls(RatsTlsStreamDecoder::new(ra_context, runtime.clone()).await?),
-            ),
+            None => Decoder::RatsTls(RatsTlsStreamDecoder::new(ra_context, runtime.clone()).await?),
         };
 
         Ok(Self {
@@ -145,11 +136,11 @@ impl StreamManager for TrustedStreamManager {
 
 #[cfg(test)]
 mod tests {
-    use http_body_util::{BodyExt as _, Empty};
-    use hyper::body::Bytes;
+    use http_body_util::{BodyExt as _, Empty, Full, StreamBody};
+    use hyper::body::{Bytes, Frame};
     use serde_json::json;
+    use std::convert::Infallible;
     use std::sync::atomic::{AtomicUsize, Ordering};
-    use tokio::io::AsyncWriteExt as _;
 
     use super::*;
     use crate::tests::run_test_with_tokio_runtime;
@@ -177,153 +168,201 @@ mod tests {
         .await
     }
 
-    async fn spawn_ohttp_egress_manager(
-        runtime: TokioRuntime,
-    ) -> Result<(Arc<TrustedStreamManager>, Arc<AtomicUsize>)> {
-        let common_args: CommonArgs = serde_json::from_value(json!({
-            "direct_forward": [{"http_path": "^/(ping|health|metrics)$"}],
-            "ohttp": {},
-            "no_ra": true
-        }))?;
-        let manager = Arc::new(
-            TrustedStreamManager::new(&common_args, AttestationMetrics::noop(), runtime).await?,
-        );
-        Ok((manager, Arc::new(AtomicUsize::new(0))))
+    struct MockUpstream {
+        hits: Arc<AtomicUsize>,
+        secured_hits: Arc<AtomicUsize>,
     }
 
-    /// Drives one keep-alive client connection through `TrustedStreamManager`, forwarding every
-    /// yielded `NextStream` to a mock upstream that replies `200 OK` with `"upstream:<path>"`.
-    async fn connect_keepalive(
+    /// Connects a duplex stream to `manager` inside a spawned task so `consume_stream` runs
+    /// concurrently with the client, serving every yielded upstream stream via HTTP/1.1.
+    fn connect_mock_upstream(
         manager: Arc<TrustedStreamManager>,
-        upstream_hits: Arc<AtomicUsize>,
         runtime: TokioRuntime,
-    ) -> Result<hyper::client::conn::http1::SendRequest<Empty<Bytes>>> {
+    ) -> (tokio::io::DuplexStream, MockUpstream) {
         let (client_io, server_io) = tokio::io::duplex(64 * 1024);
-        let mut pending = manager.consume_stream(Box::new(server_io)).await?;
+        let hits = Arc::new(AtomicUsize::new(0));
+        let secured_hits = Arc::new(AtomicUsize::new(0));
 
+        let task_hits = hits.clone();
+        let task_secured = secured_hits.clone();
         let task_runtime = runtime.clone();
         runtime.spawn_supervised_task_current_span(async move {
+            let mut pending = manager.consume_stream(Box::new(server_io)).await.unwrap();
             while let Some(Ok(next_stream)) = pending.next().await {
-                assert!(
-                    !next_stream.is_secured(),
-                    "only direct_forward requests should reach the mock upstream in this test"
-                );
-                upstream_hits.fetch_add(1, Ordering::SeqCst);
-                let mut stream = next_stream.into_stream();
+                if next_stream.is_secured() {
+                    task_secured.fetch_add(1, Ordering::SeqCst);
+                }
+                let hits = task_hits.clone();
+                let stream = next_stream.into_stream();
                 task_runtime.spawn_supervised_task_current_span(async move {
-                    let mut buf = [0u8; 4096];
-                    let n = tokio::io::AsyncReadExt::read(&mut stream, &mut buf)
-                        .await
-                        .unwrap_or(0);
-                    let req_line = String::from_utf8_lossy(&buf[..n]);
-                    let path = req_line
-                        .lines()
-                        .next()
-                        .and_then(|l| l.split_whitespace().nth(1))
-                        .unwrap_or("");
-                    let body = format!("upstream:{path}");
-                    let resp = format!(
-                        "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
-                        body.len(),
-                        body
+                    let svc = hyper::service::service_fn(
+                        move |req: http::Request<hyper::body::Incoming>| {
+                            let hits = hits.clone();
+                            async move {
+                                hits.fetch_add(1, Ordering::SeqCst);
+                                let version = req.version();
+                                let host = req
+                                    .headers()
+                                    .get(http::header::HOST)
+                                    .and_then(|v| v.to_str().ok())
+                                    .unwrap_or("")
+                                    .to_owned();
+                                let uri = req.uri().to_string();
+                                let body = req.into_body().collect().await.unwrap().to_bytes();
+                                let payload = format!(
+                                    "{version:?}|{host}|{uri}|{}",
+                                    String::from_utf8_lossy(&body)
+                                );
+                                Ok::<_, Infallible>(http::Response::new(Full::new(Bytes::from(
+                                    payload,
+                                ))))
+                            }
+                        },
                     );
-                    let _ = stream.write_all(resp.as_bytes()).await;
-                    let _ = stream.shutdown().await;
+                    let _ = hyper::server::conn::http1::Builder::new()
+                        .serve_connection(TokioIo::new(stream), svc)
+                        .await;
                 });
             }
         });
 
-        let (sender, conn) = hyper::client::conn::http1::handshake(TokioIo::new(client_io)).await?;
-        runtime.spawn_supervised_task_current_span(async move {
-            let _ = conn.await;
-        });
-        Ok(sender)
+        (client_io, MockUpstream { hits, secured_hits })
+    }
+
+    async fn new_ohttp_direct_forward_manager(
+        runtime: TokioRuntime,
+    ) -> Result<Arc<TrustedStreamManager>> {
+        let common_args: CommonArgs = serde_json::from_value(json!({
+            "direct_forward": [{"http_path": "^/(ping|metrics)$"}],
+            "ohttp": {},
+            "no_ra": true
+        }))?;
+        Ok(Arc::new(
+            TrustedStreamManager::new(&common_args, AttestationMetrics::noop(), runtime).await?,
+        ))
     }
 
     #[tokio::test]
     async fn ohttp_direct_forward_is_evaluated_per_request_on_keepalive() -> Result<()> {
         run_test_with_tokio_runtime(|runtime| async move {
-            let (manager, upstream_hits) = spawn_ohttp_egress_manager(runtime.clone()).await?;
-            let mut sender =
-                connect_keepalive(manager.clone(), upstream_hits.clone(), runtime.clone()).await?;
+            let manager = new_ohttp_direct_forward_manager(runtime.clone()).await?;
 
-            // 1. Direct-forwarded request arrives first on the keep-alive TCP connection.
+            type Case = (
+                &'static str,
+                &'static str,
+                Option<&'static str>,
+                http::StatusCode,
+                usize,
+            );
+            // Two fresh keep-alive connections covering both entry orders:
+            // 1. direct_forward first, then OHTTP key-config, rejected plaintext, direct_forward.
+            // 2. OHTTP key-config first, then direct_forward.
+            let connections: &[&[Case]] = &[
+                &[
+                    ("GET", "/metrics", None, http::StatusCode::OK, 1),
+                    (
+                        "POST",
+                        "/",
+                        Some(OhttpApi::KEY_CONFIG),
+                        http::StatusCode::OK,
+                        1,
+                    ),
+                    ("GET", "/v1/models", None, http::StatusCode::FORBIDDEN, 1),
+                    ("GET", "/ping", None, http::StatusCode::OK, 2),
+                ],
+                &[
+                    (
+                        "POST",
+                        "/",
+                        Some(OhttpApi::KEY_CONFIG),
+                        http::StatusCode::OK,
+                        0,
+                    ),
+                    ("GET", "/ping", None, http::StatusCode::OK, 1),
+                ],
+            ];
+
+            for cases in connections {
+                let (client_io, upstream) = connect_mock_upstream(manager.clone(), runtime.clone());
+                let (mut sender, conn) =
+                    hyper::client::conn::http1::handshake(TokioIo::new(client_io)).await?;
+                runtime.spawn_supervised_task_current_span(conn);
+
+                for &(method, path, ohttp_api, status, hits) in *cases {
+                    let mut req = http::Request::builder()
+                        .method(method)
+                        .uri(path)
+                        .header(http::header::HOST, "model:18080");
+                    if let Some(api) = ohttp_api {
+                        req = req.header(OhttpApi::HEADER_NAME, api);
+                    }
+                    let resp = sender
+                        .send_request(req.body(Empty::<Bytes>::new())?)
+                        .await?;
+                    assert_eq!(resp.status(), status, "{method} {path}");
+                    let body = resp.into_body().collect().await?.to_bytes();
+                    if ohttp_api.is_none() && status == http::StatusCode::OK {
+                        assert_eq!(body, format!("HTTP/1.1|model:18080|{path}|"));
+                    }
+                    assert_eq!(
+                        upstream.hits.load(Ordering::SeqCst),
+                        hits,
+                        "{method} {path}"
+                    );
+                }
+                assert_eq!(upstream.secured_hits.load(Ordering::SeqCst), 0);
+            }
+
+            Ok(())
+        })
+        .await
+    }
+
+    #[tokio::test]
+    async fn ohttp_direct_forward_normalizes_http2_requests() -> Result<()> {
+        run_test_with_tokio_runtime(|runtime| async move {
+            let manager = new_ohttp_direct_forward_manager(runtime.clone()).await?;
+            let (client_io, upstream) = connect_mock_upstream(manager, runtime.clone());
+            let (mut sender, conn) =
+                hyper::client::conn::http2::handshake(runtime.clone(), TokioIo::new(client_io))
+                    .await?;
+            runtime.spawn_supervised_task_current_span(conn);
+
+            // Authority in HTTP/2 URI becomes Host + origin-form URI over HTTP/1.1.
             let resp = sender
                 .send_request(
                     http::Request::builder()
                         .method("GET")
-                        .uri("/metrics")
-                        .header(http::header::HOST, "model:18080")
-                        .body(Empty::<Bytes>::new())?,
+                        .uri("https://model:18080/metrics?x=1")
+                        .body(StreamBody::new(futures::stream::iter(Vec::<
+                            Result<Frame<Bytes>, Infallible>,
+                        >::new(
+                        ))))?,
                 )
                 .await?;
             assert_eq!(resp.status(), http::StatusCode::OK);
             let body = resp.into_body().collect().await?.to_bytes();
-            assert_eq!(&body[..], b"upstream:/metrics");
-            assert_eq!(upstream_hits.load(Ordering::SeqCst), 1);
+            assert_eq!(body, "HTTP/1.1|model:18080|/metrics?x=1|");
 
-            // 2. OHTTP key-config request on the SAME keep-alive connection must be handled by
-            //    OhttpServer, not piped through direct_forward to the upstream server.
+            // Streaming HTTP/2 request body without Content-Length requires HTTP_11 so hyper
+            // uses chunked transfer-encoding instead of dropping the body as HTTP/1.0.
+            let chunks = futures::stream::iter(vec![
+                Ok::<_, Infallible>(Frame::data(Bytes::from_static(b"hello "))),
+                Ok::<_, Infallible>(Frame::data(Bytes::from_static(b"world"))),
+            ]);
             let resp = sender
                 .send_request(
                     http::Request::builder()
                         .method("POST")
-                        .uri("/")
-                        .header(http::header::HOST, "model:18080")
-                        .header(OhttpApi::HEADER_NAME, OhttpApi::KEY_CONFIG)
-                        .body(Empty::<Bytes>::new())?,
+                        .uri("https://model:18080/metrics")
+                        .body(StreamBody::new(chunks))?,
                 )
                 .await?;
             assert_eq!(resp.status(), http::StatusCode::OK);
             let body = resp.into_body().collect().await?.to_bytes();
-            assert!(!body.is_empty());
-            assert_eq!(upstream_hits.load(Ordering::SeqCst), 1);
-
-            // 3. Unencrypted request to a non-direct_forward path on the SAME keep-alive
-            //    connection must be rejected, not smuggled to upstream.
-            let resp = sender
-                .send_request(
-                    http::Request::builder()
-                        .method("GET")
-                        .uri("/v1/models")
-                        .header(http::header::HOST, "model:18080")
-                        .body(Empty::<Bytes>::new())?,
-                )
-                .await?;
-            assert_eq!(resp.status(), http::StatusCode::FORBIDDEN);
-            let _ = resp.into_body().collect().await?;
-            assert_eq!(upstream_hits.load(Ordering::SeqCst), 1);
-
-            // 4. Reverse order on a new keep-alive connection: OHTTP request first, then
-            //    direct_forward request on the same connection.
-            let mut sender2 = connect_keepalive(manager, upstream_hits.clone(), runtime).await?;
-            let resp = sender2
-                .send_request(
-                    http::Request::builder()
-                        .method("POST")
-                        .uri("/")
-                        .header(http::header::HOST, "model:18080")
-                        .header(OhttpApi::HEADER_NAME, OhttpApi::KEY_CONFIG)
-                        .body(Empty::<Bytes>::new())?,
-                )
-                .await?;
-            assert_eq!(resp.status(), http::StatusCode::OK);
-            let _ = resp.into_body().collect().await?;
-            assert_eq!(upstream_hits.load(Ordering::SeqCst), 1);
-
-            let resp = sender2
-                .send_request(
-                    http::Request::builder()
-                        .method("GET")
-                        .uri("/ping")
-                        .header(http::header::HOST, "model:18080")
-                        .body(Empty::<Bytes>::new())?,
-                )
-                .await?;
-            assert_eq!(resp.status(), http::StatusCode::OK);
-            let body = resp.into_body().collect().await?.to_bytes();
-            assert_eq!(&body[..], b"upstream:/ping");
-            assert_eq!(upstream_hits.load(Ordering::SeqCst), 2);
+            assert_eq!(body, "HTTP/1.1|model:18080|/metrics|hello world");
+            assert_eq!(upstream.hits.load(Ordering::SeqCst), 2);
+            assert_eq!(upstream.secured_hits.load(Ordering::SeqCst), 0);
 
             Ok(())
         })
