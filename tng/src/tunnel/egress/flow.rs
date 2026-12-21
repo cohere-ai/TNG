@@ -164,7 +164,7 @@ impl EgressFlow {
                 };
 
                 let metrics = metrics.clone();
-                let drain = next_stream.is_secured() && trusted_stream_manager.is_ohttp();
+                let drain = trusted_stream_manager.is_ohttp();
 
                 // Spawn a task to handle the connection
                 let task = {
@@ -183,7 +183,11 @@ impl EgressFlow {
                                     .attestation_result()
                                     .map(Cow::Borrowed),
                             };
-                            tracing::info!(?access_log);
+                            if next_stream.is_secured() {
+                                tracing::info!(?access_log);
+                            } else {
+                                tracing::debug!(?access_log);
+                            }
 
                             let downstream = next_stream.into_stream();
 

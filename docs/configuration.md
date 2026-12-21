@@ -357,6 +357,8 @@ In certain scenarios, you may want a protected listening port to allow both encr
 
 You can use the `direct_forward` field to specify a set of matching rules. If any rule matches successfully, the traffic will be directly forwarded as regular traffic without decryption.
 
+When `ohttp` is enabled on an egress, `direct_forward` is evaluated per HTTP request inside the OHTTP server (matching ingress behavior) rather than once per TCP connection. Requests with an `x-tng-ohttp-api` header always go through OHTTP. Direct-forwarded requests pass through the OHTTP HTTP server layers (`Server` header, compression, and configured `ohttp.cors`), strip hop-by-hop headers (so `Upgrade`/WebSocket is not supported on direct-forward paths), and open a fresh HTTP/1.1 connection to the upstream per request. Without `ohttp` (`rats_tls` egress), `direct_forward` is still evaluated once per TCP connection, so a keep-alive HTTP connection whose first request matches a `direct_forward` rule is forwarded raw for the lifetime of that connection.
+
 Currently supported matching rules include:
 - **`http_path`** (string): Parses the traffic as an HTTP request and matches the [Path](https://developer.mozilla.org/en-US/docs/Web/API/URL/pathname) in the HTTP request URI using a regular expression.
 

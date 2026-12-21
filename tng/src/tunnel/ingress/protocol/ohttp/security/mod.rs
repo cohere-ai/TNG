@@ -18,7 +18,7 @@ use crate::{
         },
         ohttp::protocol::header::OhttpApi,
         ra_context::RaContext,
-        utils::direct_forward::DirectForwardTrafficDetector,
+        utils::direct_forward::{is_hop_by_hop, DirectForwardTrafficDetector, HOP_BY_HOP_HEADERS},
     },
     AttestationResult, TokioRuntime, HTTP_REQUEST_USER_AGENT_HEADER,
 };
@@ -26,30 +26,6 @@ use anyhow::{Context, Result};
 use http::{header, header::HeaderName, HeaderValue};
 use tokio::sync::{OnceCell, RwLock};
 use url::Url;
-
-// Headers that apply only to a single transport-level connection and must not
-// be forwarded by proxies (RFC 7230 §6.1).
-const HOP_BY_HOP_HEADERS: &[header::HeaderName] = &[
-    header::CONNECTION,
-    header::TRANSFER_ENCODING,
-    header::PROXY_AUTHENTICATE,
-    header::PROXY_AUTHORIZATION,
-    header::TE,
-    header::TRAILER,
-    header::UPGRADE,
-];
-
-/// Returns true if the header is hop-by-hop per RFC 7230 §6.1: either in the
-/// static list or named by a Connection header token.
-fn is_hop_by_hop(name: &http::header::HeaderName, headers: &http::HeaderMap) -> bool {
-    HOP_BY_HOP_HEADERS.contains(name)
-        || headers
-            .get_all(header::CONNECTION)
-            .iter()
-            .filter_map(|v| v.to_str().ok())
-            .flat_map(|v| v.split(','))
-            .any(|t| t.trim().eq_ignore_ascii_case(name.as_str()))
-}
 
 /// Header names from `forward_headers`, split by where each one is sent.
 #[derive(Debug, PartialEq, Eq)]
