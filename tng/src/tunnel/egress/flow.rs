@@ -12,7 +12,7 @@ use tokio::sync::mpsc::Sender;
 
 use crate::config::egress::CommonArgs;
 use crate::tunnel::access_log::AccessLog;
-use crate::tunnel::service_metrics::ServiceMetrics;
+use crate::tunnel::service_metrics::EgressMetrics;
 use crate::tunnel::service_metrics::ServiceMetricsCreator;
 use crate::tunnel::utils;
 use crate::tunnel::utils::socket::tcp_connect;
@@ -25,7 +25,7 @@ use crate::tunnel::utils::runtime::TokioRuntime;
 pub struct EgressFlow {
     egress: Box<dyn EgressTrait>,
     trusted_stream_manager: Arc<TrustedStreamManager>,
-    metrics: ServiceMetrics,
+    metrics: EgressMetrics,
     runtime: TokioRuntime,
 }
 
@@ -61,7 +61,7 @@ impl EgressFlow {
         let egress = Box::new(egress);
 
         let metric_attributes = egress.metric_attributes();
-        let metrics = service_metrics_creator.new_service_metrics(metric_attributes);
+        let metrics = service_metrics_creator.new_egress_metrics(metric_attributes);
 
         let trusted_stream_manager = Arc::new(
             TrustedStreamManager::new(common_args, metrics.attestation(), {
@@ -172,7 +172,8 @@ impl EgressFlow {
 
                     async move {
                         let fut = async {
-                            let active_cx = metrics.new_cx();
+                            let traffic_metrics = metrics.for_secured(next_stream.is_secured());
+                            let active_cx = traffic_metrics.new_cx();
 
                             // Print access log
                             let access_log = AccessLog::Egress {
@@ -203,7 +204,7 @@ impl EgressFlow {
                             .await
                             .context("Failed to connect to upstream")?;
 
-                            let downstream = metrics.new_wrapped_stream(downstream);
+                            let downstream = traffic_metrics.new_wrapped_stream(downstream);
 
                             utils::forward::forward_stream(upstream, downstream).await?;
 

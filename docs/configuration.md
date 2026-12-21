@@ -1586,6 +1586,8 @@ In TNG, we provide the following Metrics:
 | egress | `mapping` | `egress_type=netfilter,egress_id={id},egress_in={in.host}:{in.port},egress_out={out.host}:{out.port}` |
 | egress | `netfilter` | `egress_type=netfilter,egress_id={id},egress_listen_port={listen_port}` |
 
+On egress, the five connection and byte metrics (`tng_tx_bytes_total`, `tng_rx_bytes_total`, `tng_cx_active`, `tng_cx_total`, `tng_cx_failed`) additionally carry `traffic=encrypted` for tunnelled traffic and `traffic=direct` for direct-forwarded traffic.
+
 Currently, TNG supports the following types of exporters:
 
 - **`otlp`**: Exports to endpoints compatible with the OpenTelemetry Protocol (OTLP), such as Prometheus and Jaeger.
