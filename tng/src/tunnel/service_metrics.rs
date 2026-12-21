@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
 use indexmap::IndexMap;
-use opentelemetry::metrics::{Counter, MeterProvider, UpDownCounter};
+use opentelemetry::metrics::{Counter, Meter, MeterProvider, UpDownCounter};
 
 use crate::observability::metric::{
     counter::{AttributedCounter, WithAttributes},
@@ -25,35 +25,18 @@ impl ServiceMetricsCreator {
         &self,
         attributes: impl Into<IndexMap<String, String>>,
     ) -> ServiceMetrics {
-        ServiceMetrics::new(self.0.clone(), attributes)
+        ServiceMetrics::new(&self.0.meter("tng"), attributes.into())
+    }
+
+    pub fn new_egress_metrics(
+        &self,
+        attributes: impl Into<IndexMap<String, String>>,
+    ) -> EgressMetrics {
+        EgressMetrics::new(&self.0.meter("tng"), attributes.into())
     }
 }
 
-/// Whether a forwarded stream traveled through an encrypted TNG tunnel or was forwarded directly.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum TrafficKind {
-    Encrypted,
-    Direct,
-}
-
-impl TrafficKind {
-    pub fn from_secured(secured: bool) -> Self {
-        if secured {
-            Self::Encrypted
-        } else {
-            Self::Direct
-        }
-    }
-
-    fn as_str(self) -> &'static str {
-        match self {
-            Self::Encrypted => "encrypted",
-            Self::Direct => "direct",
-        }
-    }
-}
-
-/// Connection and byte counters bound to one `traffic` label value (`encrypted` or `direct`).
+/// Connection and byte counters bound to one attribute set.
 #[derive(Debug, Clone)]
 pub struct TrafficMetrics {
     cx_total: AttributedCounter<Counter<u64>, u64>,
@@ -64,32 +47,42 @@ pub struct TrafficMetrics {
 }
 
 impl TrafficMetrics {
-    fn new(
-        cx_total: Counter<u64>,
-        cx_active: UpDownCounter<i64>,
-        cx_failed: Counter<u64>,
-        tx_bytes_total: Counter<u64>,
-        rx_bytes_total: Counter<u64>,
-        base_attributes: &IndexMap<String, String>,
-        kind: TrafficKind,
-    ) -> Self {
-        let mut attributes = base_attributes.clone();
-        attributes.insert("traffic".to_owned(), kind.as_str().to_owned());
-        let attributes = Arc::new(attributes);
-
-        let cx_total = cx_total.with_attributes(attributes.clone());
+    fn new(meter: &Meter, attributes: Arc<IndexMap<String, String>>) -> Self {
+        let cx_total = meter
+            .u64_counter("tng_cx_total")
+            .with_description("Total number of connections handled since the instance started")
+            .build()
+            .with_attributes(attributes.clone());
         cx_total.add(0);
 
-        let cx_active = cx_active.with_attributes(attributes.clone());
+        let cx_active = meter
+            .i64_up_down_counter("tng_cx_active")
+            .with_description("The number of active connections")
+            .build()
+            .with_attributes(attributes.clone());
         cx_active.add(0);
 
-        let cx_failed = cx_failed.with_attributes(attributes.clone());
+        let cx_failed = meter
+            .u64_counter("tng_cx_failed")
+            .with_description("Total number of failed connections since the instance started")
+            .build()
+            .with_attributes(attributes.clone());
         cx_failed.add(0);
 
-        let tx_bytes_total = tx_bytes_total.with_attributes(attributes.clone());
+        let tx_bytes_total = meter
+            .u64_counter("tng_tx_bytes_total")
+            .with_unit("bytes")
+            .with_description("The total number of bytes sent")
+            .build()
+            .with_attributes(attributes.clone());
         tx_bytes_total.add(0);
 
-        let rx_bytes_total = rx_bytes_total.with_attributes(attributes);
+        let rx_bytes_total = meter
+            .u64_counter("tng_rx_bytes_total")
+            .with_unit("bytes")
+            .with_description("The total number of bytes received")
+            .build()
+            .with_attributes(attributes);
         rx_bytes_total.add(0);
 
         Self {
@@ -123,79 +116,69 @@ impl TrafficMetrics {
     }
 }
 
-/// ServiceMetrics is a set of metrics for a service.
+/// ServiceMetrics is a set of metrics for an ingress service.
 ///
 /// This struct is free to be cloned and used anywhere.
 #[derive(Debug, Clone)]
 pub struct ServiceMetrics {
+    traffic: TrafficMetrics,
+    attestation: AttestationMetrics,
+}
+
+impl ServiceMetrics {
+    fn new(meter: &Meter, attributes: IndexMap<String, String>) -> Self {
+        let attributes = Arc::new(attributes);
+        Self {
+            traffic: TrafficMetrics::new(meter, attributes.clone()),
+            attestation: AttestationMetrics::new(meter, attributes),
+        }
+    }
+
+    pub fn new_cx(&self) -> ActiveConnectionCounter {
+        self.traffic.new_cx()
+    }
+
+    pub fn new_wrapped_stream<
+        T: tokio::io::AsyncRead + tokio::io::AsyncWrite + std::marker::Unpin,
+    >(
+        &self,
+        stream: T,
+    ) -> StreamWithCounter<T> {
+        self.traffic.new_wrapped_stream(stream)
+    }
+
+    pub fn attestation(&self) -> AttestationMetrics {
+        self.attestation.clone()
+    }
+}
+
+/// Egress metrics with connection and byte counters split by `traffic="encrypted"|"direct"`.
+#[derive(Debug, Clone)]
+pub struct EgressMetrics {
     encrypted: TrafficMetrics,
     direct: TrafficMetrics,
     attestation: AttestationMetrics,
 }
 
-impl ServiceMetrics {
-    pub(self) fn new(
-        meter_provider: Arc<dyn MeterProvider + Send + Sync>,
-        attributes: impl Into<IndexMap<String, String>>,
-    ) -> Self {
-        let base_attributes: IndexMap<String, String> = attributes.into();
-
-        let meter = meter_provider.meter("tng");
-        let cx_total = meter
-            .u64_counter("tng_cx_total")
-            .with_description("Total number of connections handled since the instance started")
-            .build();
-        let cx_active = meter
-            .i64_up_down_counter("tng_cx_active")
-            .with_description("The number of active connections")
-            .build();
-        let cx_failed = meter
-            .u64_counter("tng_cx_failed")
-            .with_description("Total number of failed connections since the instance started")
-            .build();
-        let tx_bytes_total = meter
-            .u64_counter("tng_tx_bytes_total")
-            .with_unit("bytes")
-            .with_description("The total number of bytes sent")
-            .build();
-        let rx_bytes_total = meter
-            .u64_counter("tng_rx_bytes_total")
-            .with_unit("bytes")
-            .with_description("The total number of bytes received")
-            .build();
-
-        let encrypted = TrafficMetrics::new(
-            cx_total.clone(),
-            cx_active.clone(),
-            cx_failed.clone(),
-            tx_bytes_total.clone(),
-            rx_bytes_total.clone(),
-            &base_attributes,
-            TrafficKind::Encrypted,
-        );
-        let direct = TrafficMetrics::new(
-            cx_total,
-            cx_active,
-            cx_failed,
-            tx_bytes_total,
-            rx_bytes_total,
-            &base_attributes,
-            TrafficKind::Direct,
-        );
-
-        let attestation = AttestationMetrics::new(&meter, Arc::new(base_attributes));
-
+impl EgressMetrics {
+    fn new(meter: &Meter, base_attributes: IndexMap<String, String>) -> Self {
+        let with_traffic = |kind: &str| {
+            let mut attrs = base_attributes.clone();
+            attrs.insert("traffic".to_owned(), kind.to_owned());
+            TrafficMetrics::new(meter, Arc::new(attrs))
+        };
         Self {
-            encrypted,
-            direct,
-            attestation,
+            encrypted: with_traffic("encrypted"),
+            direct: with_traffic("direct"),
+            attestation: AttestationMetrics::new(meter, Arc::new(base_attributes)),
         }
     }
 
-    pub fn for_traffic(&self, kind: TrafficKind) -> &TrafficMetrics {
-        match kind {
-            TrafficKind::Encrypted => &self.encrypted,
-            TrafficKind::Direct => &self.direct,
+    pub fn for_secured(&self, secured: bool) -> &TrafficMetrics {
+        if secured {
+            &self.encrypted
+        } else {
+            &self.direct
         }
     }
 
@@ -253,17 +236,14 @@ mod tests {
     };
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn exports_connection_and_byte_metrics_split_by_traffic_kind() {
+    async fn exports_egress_metrics_split_by_traffic_label() {
         let (sender, receiver) = std::sync::mpsc::channel();
         let exporter: Arc<dyn SimpleMetricExporter + Send + Sync> =
             Arc::new(move |metrics: &[SimpleMetric]| {
-                for metric in metrics {
+                for m in metrics {
                     let _ = sender.send((
-                        (
-                            metric.name.clone(),
-                            metric.attributes.get("traffic").cloned(),
-                        ),
-                        metric.value.as_i64(),
+                        (m.name.clone(), m.attributes.get("traffic").cloned()),
+                        m.value.as_i64(),
                     ));
                 }
                 Ok(())
@@ -271,78 +251,50 @@ mod tests {
         let provider = MetricExporterInstance::Simple(3600, exporter).into_sdk_meter_provider();
         let creator = ServiceMetricsCreator::new_creator(Arc::new(provider.clone()));
         let metrics =
-            creator.new_service_metrics(IndexMap::from([("egress_id".to_owned(), "0".to_owned())]));
+            creator.new_egress_metrics(IndexMap::from([("egress_id".to_owned(), "0".to_owned())]));
 
-        // One successful encrypted stream with 5 tx bytes and 3 rx bytes.
-        let encrypted = metrics.for_traffic(TrafficKind::from_secured(true));
-        let enc_cx = encrypted.new_cx();
+        // Successful encrypted stream: 5 tx, 3 rx.
+        let enc = metrics.for_secured(true);
+        let enc_cx = enc.new_cx();
         let (mut peer, stream) = tokio::io::duplex(64);
-        let mut wrapped = encrypted.new_wrapped_stream(stream);
+        let mut wrapped = enc.new_wrapped_stream(stream);
         wrapped.write_all(b"hello").await.unwrap();
-        let mut peer_buf = [0u8; 5];
-        peer.read_exact(&mut peer_buf).await.unwrap();
+        peer.read_exact(&mut [0u8; 5]).await.unwrap();
         peer.write_all(b"bye").await.unwrap();
-        let mut rx_buf = [0u8; 3];
-        wrapped.read_exact(&mut rx_buf).await.unwrap();
+        wrapped.read_exact(&mut [0u8; 3]).await.unwrap();
         enc_cx.mark_finished_successfully();
 
-        // One failed direct stream with 2 tx bytes.
-        let direct = metrics.for_traffic(TrafficKind::from_secured(false));
-        let dir_cx = direct.new_cx();
+        // Failed direct stream: 2 tx, 0 rx.
+        let dir = metrics.for_secured(false);
+        let dir_cx = dir.new_cx();
         let (mut dir_peer, dir_stream) = tokio::io::duplex(64);
-        let mut dir_wrapped = direct.new_wrapped_stream(dir_stream);
+        let mut dir_wrapped = dir.new_wrapped_stream(dir_stream);
         dir_wrapped.write_all(b"ok").await.unwrap();
-        let mut dir_buf = [0u8; 2];
-        dir_peer.read_exact(&mut dir_buf).await.unwrap();
+        dir_peer.read_exact(&mut [0u8; 2]).await.unwrap();
         drop(dir_cx);
 
-        drop(wrapped);
-        drop(dir_wrapped);
-        drop(metrics);
-        drop(creator);
+        drop((wrapped, dir_wrapped, metrics, creator));
         provider.shutdown().unwrap();
 
         let exported: HashMap<(String, Option<String>), Option<i64>> =
             receiver.try_iter().collect();
-        assert_eq!(
-            exported.get(&("tng_cx_total".into(), Some("encrypted".into()))),
-            Some(&Some(1))
-        );
-        assert_eq!(
-            exported.get(&("tng_cx_active".into(), Some("encrypted".into()))),
-            Some(&Some(0))
-        );
-        assert_eq!(
-            exported.get(&("tng_cx_failed".into(), Some("encrypted".into()))),
-            Some(&Some(0))
-        );
-        assert_eq!(
-            exported.get(&("tng_tx_bytes_total".into(), Some("encrypted".into()))),
-            Some(&Some(5))
-        );
-        assert_eq!(
-            exported.get(&("tng_rx_bytes_total".into(), Some("encrypted".into()))),
-            Some(&Some(3))
-        );
-        assert_eq!(
-            exported.get(&("tng_cx_total".into(), Some("direct".into()))),
-            Some(&Some(1))
-        );
-        assert_eq!(
-            exported.get(&("tng_cx_active".into(), Some("direct".into()))),
-            Some(&Some(0))
-        );
-        assert_eq!(
-            exported.get(&("tng_cx_failed".into(), Some("direct".into()))),
-            Some(&Some(1))
-        );
-        assert_eq!(
-            exported.get(&("tng_tx_bytes_total".into(), Some("direct".into()))),
-            Some(&Some(2))
-        );
-        assert_eq!(
-            exported.get(&("tng_rx_bytes_total".into(), Some("direct".into()))),
-            Some(&Some(0))
-        );
+        for (name, traffic, expected) in [
+            ("tng_cx_total", "encrypted", 1),
+            ("tng_cx_active", "encrypted", 0),
+            ("tng_cx_failed", "encrypted", 0),
+            ("tng_tx_bytes_total", "encrypted", 5),
+            ("tng_rx_bytes_total", "encrypted", 3),
+            ("tng_cx_total", "direct", 1),
+            ("tng_cx_active", "direct", 0),
+            ("tng_cx_failed", "direct", 1),
+            ("tng_tx_bytes_total", "direct", 2),
+            ("tng_rx_bytes_total", "direct", 0),
+        ] {
+            assert_eq!(
+                exported.get(&(name.into(), Some(traffic.into()))),
+                Some(&Some(expected)),
+                "{name}{{traffic=\"{traffic}\"}}"
+            );
+        }
     }
 }
