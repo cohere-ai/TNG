@@ -6,7 +6,6 @@ use std::{
 use anyhow::{bail, Context, Result};
 use async_trait::async_trait;
 use indexmap::IndexMap;
-use itertools::Itertools;
 
 pub mod falcon;
 pub mod noop;
@@ -76,120 +75,92 @@ impl<T: SimpleMetricExporter> OpenTelemetryMetricExporterAdapter<T> {
         &self,
         metrics: &opentelemetry_sdk::metrics::data::ResourceMetrics,
     ) -> Result<Vec<SimpleMetric>> {
+        use opentelemetry_sdk::metrics::data::{AggregatedMetrics, MetricData};
+
+        fn push_points<'a, T, I>(
+            out: &mut Vec<SimpleMetric>,
+            name: &str,
+            time: SystemTime,
+            value_type: ValueType,
+            points: impl Iterator<Item = (T, I)>,
+            to_num: impl Fn(T) -> Option<serde_json::Number>,
+        ) -> Result<()>
+        where
+            T: Copy + std::fmt::Display,
+            I: Iterator<Item = &'a opentelemetry::KeyValue>,
+        {
+            for (raw, attributes) in points {
+                let value =
+                    to_num(raw).with_context(|| format!("Failed to convert num {raw} to json"))?;
+                let attrs = attributes
+                    .map(|kv| (kv.key.to_string(), kv.value.to_string()))
+                    .collect();
+                out.push(SimpleMetric {
+                    name: name.to_string(),
+                    value,
+                    value_type,
+                    attributes: attrs,
+                    time,
+                });
+            }
+            Ok(())
+        }
+
         let mut out_metrics = vec![];
 
         for scope_metrics in metrics.scope_metrics() {
             for metric in scope_metrics.metrics() {
-                let value_and_time = match metric.data() {
-                    opentelemetry_sdk::metrics::data::AggregatedMetrics::U64(
-                        opentelemetry_sdk::metrics::data::MetricData::Sum(sum),
-                    ) => match sum.data_points().last() {
-                        Some(data_point) => Some((
-                            serde_json::Number::from_u128(data_point.value() as u128)
-                                .with_context(|| {
-                                    format!("Failed to convert num {} to json", data_point.value())
-                                })?,
-                            sum.time(),
-                            ValueType::Counter,
-                            data_point.attributes().collect_vec(),
-                        )),
-                        None => None,
-                    },
-
-                    opentelemetry_sdk::metrics::data::AggregatedMetrics::I64(
-                        opentelemetry_sdk::metrics::data::MetricData::Sum(sum),
-                    ) => match sum.data_points().last() {
-                        Some(data_point) => Some((
-                            serde_json::Number::from_i128(data_point.value() as i128)
-                                .with_context(|| {
-                                    format!("Failed to convert num {} to json", data_point.value())
-                                })?,
-                            sum.time(),
-                            ValueType::Counter,
-                            data_point.attributes().collect_vec(),
-                        )),
-                        None => None,
-                    },
-
-                    opentelemetry_sdk::metrics::data::AggregatedMetrics::F64(
-                        opentelemetry_sdk::metrics::data::MetricData::Sum(sum),
-                    ) => match sum.data_points().last() {
-                        Some(data_point) => Some((
-                            serde_json::Number::from_f64(data_point.value()).with_context(
-                                || format!("Failed to convert num {} to json", data_point.value()),
-                            )?,
-                            sum.time(),
-                            ValueType::Counter,
-                            data_point.attributes().collect_vec(),
-                        )),
-                        None => None,
-                    },
-
-                    opentelemetry_sdk::metrics::data::AggregatedMetrics::U64(
-                        opentelemetry_sdk::metrics::data::MetricData::Gauge(gauge),
-                    ) => match gauge.data_points().last() {
-                        Some(data_point) => Some((
-                            serde_json::Number::from_u128(data_point.value() as u128)
-                                .with_context(|| {
-                                    format!("Failed to convert num {} to json", data_point.value())
-                                })?,
-                            gauge.time(),
-                            ValueType::Gauge,
-                            data_point.attributes().collect_vec(),
-                        )),
-                        None => None,
-                    },
-
-                    opentelemetry_sdk::metrics::data::AggregatedMetrics::I64(
-                        opentelemetry_sdk::metrics::data::MetricData::Gauge(gauge),
-                    ) => match gauge.data_points().last() {
-                        Some(data_point) => Some((
-                            serde_json::Number::from_i128(data_point.value() as i128)
-                                .with_context(|| {
-                                    format!("Failed to convert num {} to json", data_point.value())
-                                })?,
-                            gauge.time(),
-                            ValueType::Gauge,
-                            data_point.attributes().collect_vec(),
-                        )),
-                        None => None,
-                    },
-
-                    opentelemetry_sdk::metrics::data::AggregatedMetrics::F64(
-                        opentelemetry_sdk::metrics::data::MetricData::Gauge(gauge),
-                    ) => match gauge.data_points().last() {
-                        Some(data_point) => Some((
-                            serde_json::Number::from_f64(data_point.value()).with_context(
-                                || format!("Failed to convert num {} to json", data_point.value()),
-                            )?,
-                            gauge.time(),
-                            ValueType::Gauge,
-                            data_point.attributes().collect_vec(),
-                        )),
-                        None => None,
-                    },
-
-                    _ => {
-                        bail!("Unsupported data type");
-                    }
-                };
-
-                if let Some((value, time, value_type, attributes)) = value_and_time {
-                    let mut attrs = IndexMap::new();
-
-                    attributes
-                        .iter()
-                        .for_each(|opentelemetry::KeyValue { key, value, .. }| {
-                            attrs.insert(key.to_string(), value.to_string());
-                        });
-
-                    out_metrics.push(SimpleMetric {
-                        name: metric.name().to_string(),
-                        value,
-                        value_type,
-                        attributes: attrs,
-                        time,
-                    });
+                let name = metric.name();
+                match metric.data() {
+                    AggregatedMetrics::U64(MetricData::Sum(sum)) => push_points(
+                        &mut out_metrics,
+                        name,
+                        sum.time(),
+                        ValueType::Counter,
+                        sum.data_points().map(|p| (p.value(), p.attributes())),
+                        |v| serde_json::Number::from_u128(v as u128),
+                    )?,
+                    AggregatedMetrics::I64(MetricData::Sum(sum)) => push_points(
+                        &mut out_metrics,
+                        name,
+                        sum.time(),
+                        ValueType::Counter,
+                        sum.data_points().map(|p| (p.value(), p.attributes())),
+                        |v| serde_json::Number::from_i128(v as i128),
+                    )?,
+                    AggregatedMetrics::F64(MetricData::Sum(sum)) => push_points(
+                        &mut out_metrics,
+                        name,
+                        sum.time(),
+                        ValueType::Counter,
+                        sum.data_points().map(|p| (p.value(), p.attributes())),
+                        serde_json::Number::from_f64,
+                    )?,
+                    AggregatedMetrics::U64(MetricData::Gauge(gauge)) => push_points(
+                        &mut out_metrics,
+                        name,
+                        gauge.time(),
+                        ValueType::Gauge,
+                        gauge.data_points().map(|p| (p.value(), p.attributes())),
+                        |v| serde_json::Number::from_u128(v as u128),
+                    )?,
+                    AggregatedMetrics::I64(MetricData::Gauge(gauge)) => push_points(
+                        &mut out_metrics,
+                        name,
+                        gauge.time(),
+                        ValueType::Gauge,
+                        gauge.data_points().map(|p| (p.value(), p.attributes())),
+                        |v| serde_json::Number::from_i128(v as i128),
+                    )?,
+                    AggregatedMetrics::F64(MetricData::Gauge(gauge)) => push_points(
+                        &mut out_metrics,
+                        name,
+                        gauge.time(),
+                        ValueType::Gauge,
+                        gauge.data_points().map(|p| (p.value(), p.attributes())),
+                        serde_json::Number::from_f64,
+                    )?,
+                    _ => bail!("Unsupported data type"),
                 }
             }
         }

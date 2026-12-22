@@ -14,7 +14,7 @@ permissions:
 
 env:
   GCP_PROJECT: cohere-confidential-computing
-  GCP_ZONE: us-central1-a
+  GCP_REGION: us-central1
   VM_PREFIX: tng-test
 
 jobs:
@@ -41,9 +41,11 @@ jobs:
           VM_NAME="${VM_PREFIX}-${{ github.run_id }}-${{ github.run_attempt }}"
           echo "name=$VM_NAME" >> "$GITHUB_OUTPUT"
 
-          gcloud compute instances create "$VM_NAME" \
+          # Creates a single instance in any zone of the region that has stock.
+          gcloud compute instances bulk create \
+            --predefined-names="$VM_NAME" \
             --project="$GCP_PROJECT" \
-            --zone="$GCP_ZONE" \
+            --region="$GCP_REGION" \
             --machine-type=c3-standard-8 \
             --confidential-compute-type=TDX \
             --maintenance-policy=TERMINATE \
@@ -58,6 +60,10 @@ jobs:
             --max-run-duration=1h \
             --instance-termination-action=DELETE \
             --labels=purpose=tng-ci,gh-run-id=${{ github.run_id }}
+
+          GCP_ZONE=$(gcloud compute instances list --project="$GCP_PROJECT" \
+            --filter="name=$VM_NAME" --format="value(zone.basename())")
+          echo "GCP_ZONE=$GCP_ZONE" >> "$GITHUB_ENV"
 
           echo "=== Generating ephemeral SSH key ==="
           ssh-keygen -t ecdsa -b 521 -m PEM -f /tmp/ci-ssh-key -N "" -q

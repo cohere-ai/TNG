@@ -12,7 +12,7 @@ use tokio::sync::mpsc::Sender;
 use crate::config::ingress::CommonArgs;
 use crate::tunnel::access_log::AccessLog;
 use crate::tunnel::endpoint::TngEndpoint;
-use crate::tunnel::service_metrics::ServiceMetrics;
+use crate::tunnel::service_metrics::IngressMetrics;
 use crate::tunnel::service_metrics::ServiceMetricsCreator;
 use crate::tunnel::utils::runtime::TokioRuntime;
 use crate::{service::RegistedService, tunnel::stream::CommonStreamTrait};
@@ -27,7 +27,7 @@ pub struct IngressFlow {
     ingress: Box<dyn IngressTrait>,
     trusted_stream_manager: Arc<TrustedStreamManager>,
     unprotected_stream_manager: Arc<UnprotectedStreamManager>,
-    metrics: ServiceMetrics,
+    metrics: IngressMetrics,
     runtime: TokioRuntime,
 }
 
@@ -65,7 +65,7 @@ impl IngressFlow {
         let ingress = Box::new(ingress);
 
         let metric_attributes = ingress.metric_attributes();
-        let metrics = service_metrics_creator.new_service_metrics(metric_attributes);
+        let metrics = service_metrics_creator.new_ingress_metrics(metric_attributes);
 
         #[cfg(any(target_os = "android", target_os = "fuchsia", target_os = "linux"))]
         let transport_so_mark = ingress.transport_so_mark();

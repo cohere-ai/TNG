@@ -1,9 +1,34 @@
 use anyhow::{Context, Result};
+use http::header;
 
 use crate::config::{DirectForwardRule, DirectForwardRules};
 
 #[cfg(unix)]
 use super::http_inspector::RequestInfo;
+
+// Headers that apply only to a single transport-level connection and must not
+// be forwarded by proxies (RFC 7230 §6.1).
+pub const HOP_BY_HOP_HEADERS: &[header::HeaderName] = &[
+    header::CONNECTION,
+    header::TRANSFER_ENCODING,
+    header::PROXY_AUTHENTICATE,
+    header::PROXY_AUTHORIZATION,
+    header::TE,
+    header::TRAILER,
+    header::UPGRADE,
+];
+
+/// Returns true if the header is hop-by-hop per RFC 7230 §6.1: either in the
+/// static list or named by a Connection header token.
+pub fn is_hop_by_hop(name: &header::HeaderName, headers: &http::HeaderMap) -> bool {
+    HOP_BY_HOP_HEADERS.contains(name)
+        || headers
+            .get_all(header::CONNECTION)
+            .iter()
+            .filter_map(|v| v.to_str().ok())
+            .flat_map(|v| v.split(','))
+            .any(|t| t.trim().eq_ignore_ascii_case(name.as_str()))
+}
 
 pub struct DirectForwardTrafficDetector {
     rule_matchers: Vec<RuleMatcher>,

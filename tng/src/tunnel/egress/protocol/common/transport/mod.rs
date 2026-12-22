@@ -58,6 +58,11 @@ impl TransportLayer {
 }
 
 impl TransportLayer {
+    /// Hands the `direct_forward` rules to a protocol that matches them per request.
+    pub fn take_direct_forward_detector(&mut self) -> Option<DirectForwardTrafficDetector> {
+        self.direct_forward_traffic_detector.take()
+    }
+
     pub async fn check_direct_forward(
         &self,
         in_stream: Box<dyn CommonStreamTrait + Sync>,
