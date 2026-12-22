@@ -260,6 +260,26 @@ jobs:
             '
           REMOTE
 
+      - name: Run TypeScript package tests
+        run: |
+          ssh tdx-vm 'bash -s' <<'REMOTE'
+          set -e
+
+          docker run --rm --network host \
+            -v ~/workspace:/workspace \
+            -v ~/cargo-registry:/root/.cargo/registry \
+            -v ~/cargo-git:/root/.cargo/git \
+            test-runner \
+            bash -c '
+              # The end-to-end tests run against an egress built from this commit.
+              cargo build -p tng --bin tng
+              cd /workspace/cohere/typescript/tng-ohttp
+              npm ci
+              npm test
+              TNG_BIN=/workspace/target/debug/tng npm run test:e2e
+            '
+          REMOTE
+
       - name: Delete TDX VM
         if: always()
         run: |

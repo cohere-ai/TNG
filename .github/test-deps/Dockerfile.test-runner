@@ -7,7 +7,7 @@ RUN ln -sf /bin/bash /bin/sh
 RUN apt-get update && apt-get install -y --no-install-recommends \
     curl ca-certificates \
     protobuf-compiler libprotobuf-dev libssl-dev pkg-config clang \
-    make perl git \
+    make perl git xz-utils \
     iptables iproute2 iputils-ping dnsutils ipset jq socat \
     mold \
     && rm -rf /var/lib/apt/lists/*
@@ -18,5 +18,13 @@ RUN curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --de
 ENV PATH="/root/.cargo/bin:${PATH}"
 ENV CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_LINKER="clang"
 ENV RUSTFLAGS="-C link-arg=-fuse-ld=mold"
+
+# For the TypeScript package's tests. Ubuntu's own nodejs is too old to run TypeScript directly.
+ARG NODE_VERSION=24.18.0
+ARG NODE_SHA256=55aa7153f9d88f28d765fcdad5ae6945b5c0f98a36881703817e4c450fa76742
+RUN curl -fsSLo /tmp/node.tar.xz "https://nodejs.org/dist/v${NODE_VERSION}/node-v${NODE_VERSION}-linux-x64.tar.xz" \
+    && echo "${NODE_SHA256}  /tmp/node.tar.xz" | sha256sum -c - \
+    && tar -xJf /tmp/node.tar.xz -C /usr/local --strip-components=1 \
+    && rm /tmp/node.tar.xz
 
 WORKDIR /workspace

@@ -198,6 +198,6 @@ Releases are driven by the version in the workspace [Cargo.toml](../Cargo.toml):
 3. `co-release.yml` waits for every other workflow on the commit to succeed, then:
    - publishes the `cohere-tng` and `conseel` wheels that `co-build-python.yml` built for that commit to PyPI,
    - tags the four images built for that commit with the version and `latest`,
-   - creates the `vX.Y.Z` tag and GitHub release, with the `cohere-tng-ohttp` tarball that `co-build-typescript.yml` built attached.
+   - creates the `vX.Y.Z` tag and GitHub release, with the `cohere-tng-ohttp` tarball that `co-build-ts.yml` built attached.
 
 PyPI uploads cannot be undone. If a release job fails after publishing, use "Re-run failed jobs" on the same run rather than dispatching a new one.

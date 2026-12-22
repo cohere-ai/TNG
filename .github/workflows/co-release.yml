@@ -61,10 +61,10 @@ jobs:
           [ -n "$python_run_id" ] || { echo "::error::No co-build-python.yml push run on $GITHUB_SHA"; exit 1; }
           echo "python-run-id=$python_run_id" >> "$GITHUB_OUTPUT"
           typescript_run_id=$(
-            gh run list --repo "$GH_REPO" --commit "$GITHUB_SHA" --event push --workflow co-build-typescript.yml \
+            gh run list --repo "$GH_REPO" --commit "$GITHUB_SHA" --event push --workflow co-build-ts.yml \
               --limit 1 --json databaseId --jq '.[0].databaseId // empty'
           )
-          [ -n "$typescript_run_id" ] || { echo "::error::No co-build-typescript.yml push run on $GITHUB_SHA"; exit 1; }
+          [ -n "$typescript_run_id" ] || { echo "::error::No co-build-ts.yml push run on $GITHUB_SHA"; exit 1; }
           echo "typescript-run-id=$typescript_run_id" >> "$GITHUB_OUTPUT"
 
   # Python packages are the ones CI already built for this commit, downloaded from its push run.
