@@ -1,4 +1,6 @@
-// Runs `seal` against a real TNG egress. TNG_BIN is the `tng` binary to launch.
+// Runs `seal` against a real TNG egress, with keys from a tng-ingress's
+// `GET /.well-known/ohttp-gateway`, as callers get them. TNG_BIN is the `tng` binary to launch.
+// Both run with `no_ra`, so attestation isn't covered.
 import assert from "node:assert/strict";
 import { type ChildProcess, spawn } from "node:child_process";
 import { createServer, type Server } from "node:http";
@@ -9,7 +11,7 @@ import { seal, TngGatewayError } from "../src/index.ts";
 const TNG_BIN = process.env.TNG_BIN;
 
 let upstream: Server;
-let egress: ChildProcess;
+let tng: ChildProcess;
 let egressUrl: string;
 let keys: Uint8Array;
 
@@ -36,6 +38,7 @@ before(async () => {
   await new Promise<void>((r) => upstream.listen(0, "127.0.0.1", r));
   const upstreamPort = (upstream.address() as AddressInfo).port;
   const egressPort = await freePort();
+  const ingressPort = await freePort();
   egressUrl = `http://127.0.0.1:${egressPort}`;
 
   const config = {
@@ -44,18 +47,20 @@ before(async () => {
       ohttp: { key: { source: "self_generated", rotation_interval: 3600 } },
       no_ra: true,
     }],
+    add_ingress: [{
+      mapping: { in: { host: "127.0.0.1", port: ingressPort }, out: { host: "127.0.0.1", port: egressPort } },
+      ohttp: {},
+      no_ra: true,
+    }],
   };
-  egress = spawn(TNG_BIN!, ["launch", "--config-content", JSON.stringify(config)], { stdio: "inherit" });
+  tng = spawn(TNG_BIN!, ["launch", "--config-content", JSON.stringify(config)], { stdio: "inherit" });
 
   for (let i = 0; ; i++) {
     try {
-      const res = await fetch(egressUrl, {
-        method: "POST",
-        headers: { "x-tng-ohttp-api": "/tng/key-config", "content-type": "application/json" },
-        body: "{}",
-      });
-      const list = (await res.json()).hpke_key_config.encoded_key_config_list;
-      keys = Uint8Array.from(atob(list), (c) => c.charCodeAt(0));
+      const res = await fetch(`http://127.0.0.1:${ingressPort}/.well-known/ohttp-gateway`);
+      assert.equal(res.status, 200, await res.clone().text());
+      assert.equal(res.headers.get("content-type"), "application/ohttp-keys");
+      keys = new Uint8Array(await res.arrayBuffer());
       break;
     } catch (error) {
       if (i === 50) throw error;
@@ -65,7 +70,7 @@ before(async () => {
 });
 
 after(() => {
-  egress?.kill();
+  tng?.kill();
   upstream?.close();
 });
 
