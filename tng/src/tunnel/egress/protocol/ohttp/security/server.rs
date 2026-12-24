@@ -146,7 +146,9 @@ impl OhttpServer {
                     .map_err(|error: TngError| {
                         // Let's log the error before return to client
                         tracing::error!(?error, "OHTTP server failed to handle request");
-                        metrics.record_error(&error);
+                        if let TngError::ServerKeyConfigNotFound(_) = error {
+                            metrics.record_key_not_found();
+                        }
                         error
                     })
             }

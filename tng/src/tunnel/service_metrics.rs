@@ -3,7 +3,6 @@ use std::sync::Arc;
 use indexmap::IndexMap;
 use opentelemetry::metrics::{Counter, Meter, MeterProvider, UpDownCounter};
 
-use crate::error::TngError;
 use crate::observability::metric::{
     counter::{AttributedCounter, WithAttributes},
     stream::StreamWithCounter,
@@ -182,11 +181,8 @@ impl OhttpMetrics {
         Self { key_not_found }
     }
 
-    /// Counts the error if it is one of the errors tracked by these metrics.
-    pub fn record_error(&self, error: &TngError) {
-        if let TngError::ServerKeyConfigNotFound(_) = error {
-            self.key_not_found.add(1);
-        }
+    pub fn record_key_not_found(&self) {
+        self.key_not_found.add(1);
     }
 }
 
@@ -363,9 +359,8 @@ mod tests {
         let idle = creator.new_egress_metrics(with_egress_id("1"));
 
         let ohttp = metrics.ohttp();
-        ohttp.record_error(&TngError::ServerKeyConfigNotFound(either::Either::Left(7)));
-        ohttp.record_error(&TngError::ServerKeyConfigNotFound(either::Either::Left(8)));
-        ohttp.record_error(&TngError::RejectNonTngRequest);
+        ohttp.record_key_not_found();
+        ohttp.record_key_not_found();
 
         drop((ohttp, metrics, idle, creator));
         provider.shutdown().unwrap();
