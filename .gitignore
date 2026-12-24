@@ -22,3 +22,6 @@ __pycache__/
 
 # npm
 node_modules/
+*.tgz
+# Copied from the repo root by `npm pack`.
+cohere/typescript/tng-ohttp/LICENSE

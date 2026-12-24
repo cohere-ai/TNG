@@ -3,7 +3,7 @@ import { Aes128Gcm, Aes256Gcm, DhkemX25519HkdfSha256, HkdfSha256 } from "@hpke/c
 import { XWing } from "@hpke/hybridkem-x-wing";
 import { createChunkedEncoding, createOhttpClient, OhttpError, type OhttpKeyConfig } from "@hpke/ohttp";
 import { decodeResponse, encodeRequest } from "./vendor/bhttp.ts";
-import { concat, fragments, stream } from "./vendor/streams.ts";
+import { ByteReader, concat, stream } from "./vendor/streams.ts";
 
 export { OhttpError };
 
@@ -36,7 +36,8 @@ export interface Sealed {
 export class TngGatewayError extends Error {
   readonly response: Response;
   constructor(response: Response) {
-    super(`TNG egress returned HTTP ${response.status} (${response.headers.get("content-type")})`);
+    const type = response.headers.get("content-type");
+    super(`TNG egress returned HTTP ${response.status}${type ? ` (${type})` : ""}`);
     this.name = "TngGatewayError";
     this.response = response;
   }
@@ -48,6 +49,8 @@ export class TngGatewayError extends Error {
  * its path and `Host` are what the model server sees. Bodies stream in both directions.
  */
 export async function seal(keyConfigList: Uint8Array, request: Request): Promise<Sealed> {
+  request.signal.throwIfAborted();
+  if (request.bodyUsed) throw new TypeError("Request body is already used");
   const { config, kem, aead } = selectKeyConfig(parseKeyConfigList(keyConfigList));
   const client = createOhttpClient({
     kem: kem.create(),
@@ -56,18 +59,34 @@ export async function seal(keyConfigList: Uint8Array, request: Request): Promise
     keyConfig: config,
     encoding: createChunkedEncoding(),
   });
-  const context = await client.encapsulateRequest(encodeRequest(request));
+  const encoded = encodeRequest(request);
+  let context;
+  try {
+    context = await client.encapsulateRequest(encoded);
+  } catch (error) {
+    // Cancelling the encoder releases the caller's body.
+    if (!encoded.locked) await encoded.cancel().catch(() => {});
+    throw error;
+  }
   const prefix = keyHint(config.publicKey);
+  // Read through a ByteReader, whose `close` cancels the encrypted stream (and so the caller's
+  // body) even when the outer body is cancelled before its first read or during one.
+  const sealed = new ByteReader(context.body);
   const outer = new Request(new URL("/", request.url), {
     method: "POST",
     headers: { "x-tng-ohttp-api": "/tng/tunnel", "content-type": REQUEST_CONTENT_TYPE },
     body: stream(
       (async function* () {
         yield prefix;
-        yield* fragments(context.body);
+        yield* sealed.rest();
       })(),
+      () => sealed.close(),
     ),
     signal: request.signal,
+    // Following a redirect would send the routing headers elsewhere; an egress never redirects.
+    // "manual" hands the 3xx to `open`, which rejects it. Workers accept "error" only with a
+    // compatibility date from 2026-12-22.
+    redirect: "manual",
     duplex: "half",
   } as RequestInit);
   return {
@@ -95,11 +114,14 @@ function parseKeyConfigList(list: Uint8Array): OhttpKeyConfig[] {
     const kem = KEMS.find((k) => k.id === view.getUint16(start + 1));
     if (kem) {
       const suitesStart = start + 3 + kem.publicKeyLength + 2;
-      if (suitesStart > end || suitesStart + view.getUint16(suitesStart - 2) !== end) {
+      if (suitesStart > end) throw new OhttpError("Invalid key config");
+      // RFC 9458 section 3.1: a non-empty list of 4-byte suites, filling the rest of the entry.
+      const suitesLength = view.getUint16(suitesStart - 2);
+      if (suitesLength === 0 || suitesLength % 4 !== 0 || suitesStart + suitesLength !== end) {
         throw new OhttpError("Invalid key config");
       }
       const cipherSuites = [];
-      for (let p = suitesStart; p + 4 <= end; p += 4) {
+      for (let p = suitesStart; p < end; p += 4) {
         cipherSuites.push({ kdf: view.getUint16(p), aead: view.getUint16(p + 2) });
       }
       configs.push({

@@ -133,7 +133,9 @@ test("seals with each KEM and AEAD the egress offers", async () => {
 
 test("an unknown key gets a TngGatewayError with the egress's 422", async () => {
   const wrong = keys.slice();
-  wrong[10] ^= 1; // inside the first public key
+  // The X25519 half of the first (X-Wing) key: any 32 bytes are a valid X25519 key, while a
+  // flipped bit in the ML-KEM half can make the key invalid, so seal would fail locally.
+  wrong[5 + 1184] ^= 1;
   await assert.rejects(send(new Request(`${egressUrl}/echo`), wrong), (error: unknown) => {
     assert.ok(error instanceof TngGatewayError);
     assert.equal(error.response.status, 422);
