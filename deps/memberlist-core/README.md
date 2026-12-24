@@ -21,7 +21,7 @@ rest of memberlist are unchanged, and so is the wire protocol.
 |---|---|
 | Upstream | https://github.com/al8n/memberlist, `memberlist-core` |
 | Revision | 0.8.5 from crates.io, published from `3a1750ce42902ff6aab735fd15f57e6609f361a3` (the tip of the `0.8` branch) |
-| License | MPL-2.0. Text in `generated/licenses/` |
+| License | MPL-2.0. Text in `generated/licenses/`, with a `NOTICE.txt` that says where the modified source is |
 
 No release fixes it. The `0.8` branch still has the bug, and `main` is an unreleased
 rewrite that is not wire-compatible with 0.8 and that serf 0.5.2 cannot use. Drop this

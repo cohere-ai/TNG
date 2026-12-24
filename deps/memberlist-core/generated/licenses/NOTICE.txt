@@ -1,0 +1,5 @@
+This software includes a modified version of memberlist-core 0.8.5
+(https://github.com/al8n/memberlist), licensed under the Mozilla Public License 2.0, whose text is
+in memberlist.txt. The modified source code, and the patches applied to the
+published crate, are available at
+https://github.com/cohere-ai/TNG/tree/cohere/deps/memberlist-core

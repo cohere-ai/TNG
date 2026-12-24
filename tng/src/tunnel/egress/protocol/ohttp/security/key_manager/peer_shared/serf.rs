@@ -485,7 +485,7 @@ impl Drop for PeerSharedKeyManager {
 #[cfg(test)]
 mod tests {
     use super::is_local_addr;
-    use memberlist::tests::{next_socket_addr_v4, run, state::reset_nodes_then_push_pull};
+    use memberlist_core::tests::state::reset_nodes_then_push_pull;
     use serf::agnostic::tokio::TokioRuntime;
     use serf::net::resolver::socket_addr::SocketAddrResolver;
     use serf::net::stream_layer::tcp::Tcp;
@@ -503,38 +503,32 @@ mod tests {
                 NodeId::new(id).unwrap(),
                 (),
             );
-        opts.add_bind_address(next_socket_addr_v4(0));
+        opts.add_bind_address(SocketAddr::from(([127, 0, 0, 1], 0)));
         NetTransport::new(opts).await.unwrap()
     }
 
     /// Reaping dead peers used to leave memberlist-core's node index stale, so the next
     /// push/pull panicked and stopped the periodic state sync. Fixed by deps/memberlist-core.
-    #[test]
-    fn test_memberlist_push_pull_after_reaping_dead_nodes() {
-        let runtime = tokio::runtime::Builder::new_multi_thread()
-            .enable_all()
-            .build()
-            .unwrap();
-        run(|fut| runtime.block_on(fut), async {
-            let t1 = tcp_transport("reset-push-pull-1").await;
-            let t2 = tcp_transport("reset-push-pull-2").await;
-            // Peers that leave, as in a scale-down. Nothing listens at their addresses.
-            let port = t1.advertise_address().port();
-            let dead = (0..3)
-                .map(|i| {
-                    let addr: SocketAddr = format!("127.0.1.{}:{port}", 200 + i).parse().unwrap();
-                    Node::new(NodeId::new(format!("dead-{i}")).unwrap(), addr)
-                })
-                .collect();
-            reset_nodes_then_push_pull(
-                t1,
-                MemberlistOptions::lan(),
-                t2,
-                MemberlistOptions::lan(),
-                dead,
-            )
-            .await;
-        });
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn test_memberlist_push_pull_after_reaping_dead_nodes() {
+        let t1 = tcp_transport("reset-push-pull-1").await;
+        let t2 = tcp_transport("reset-push-pull-2").await;
+        // Peers that leave, as in a scale-down. They are never contacted.
+        let port = t1.advertise_address().port();
+        let dead = (0..3)
+            .map(|i| {
+                let addr: SocketAddr = format!("127.0.1.{}:{port}", 200 + i).parse().unwrap();
+                Node::new(NodeId::new(format!("dead-{i}")).unwrap(), addr)
+            })
+            .collect();
+        reset_nodes_then_push_pull(
+            t1,
+            MemberlistOptions::lan(),
+            t2,
+            MemberlistOptions::lan(),
+            dead,
+        )
+        .await;
     }
 
     #[test]

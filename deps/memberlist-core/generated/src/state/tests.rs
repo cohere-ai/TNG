@@ -819,7 +819,7 @@ pub async fn reset_nodes<T, R>(
 /// leave the indices `node_map` holds for the surviving nodes past the end of the list.
 /// The push/pull then merges the peer's state, looks the peer up through `node_map`, and
 /// panics with an index out of bounds. The shuffle at the end of `reset_nodes` repairs
-/// most of the stale indices, so the test reaps several times.
+/// the index of every node it moves, so the test reaps several times.
 pub async fn reset_nodes_then_push_pull<T, R>(
   t1: T,
   t1_opts: Options,
@@ -831,26 +831,11 @@ pub async fn reset_nodes_then_push_pull<T, R>(
   R: RuntimeLite,
 {
   const ROUNDS: usize = 16;
-  let gossip_to_the_dead_time = Duration::from_millis(50);
 
-  // No probe or push/pull tickers, so that only the test reaps and exchanges state.
-  let m1: Memberlist<T> = host_memberlist(
-    t1,
-    t1_opts
-      .with_probe_interval(Duration::ZERO)
-      .with_push_pull_interval(Duration::ZERO)
-      .with_gossip_to_the_dead_time(gossip_to_the_dead_time),
-  )
-  .await
-  .unwrap();
-  let m2: Memberlist<T> = host_memberlist(
-    t2,
-    t2_opts
-      .with_probe_interval(Duration::ZERO)
-      .with_push_pull_interval(Duration::ZERO),
-  )
-  .await
-  .unwrap();
+  let m1: Memberlist<T> = host_memberlist(t1, t1_opts).await.unwrap();
+  let m2: Memberlist<T> = host_memberlist(t2, t2_opts).await.unwrap();
+  // Dead for longer than this, so that reset_nodes reaps them.
+  let dead_for = m1.inner.opts.gossip_to_the_dead_time + Duration::from_secs(1);
 
   m1.alive_node(Alive::new(1, m1.advertise_node()), None, true)
     .await;
@@ -869,10 +854,12 @@ pub async fn reset_nodes_then_push_pull<T, R>(
       for n in &dead {
         let d = Dead::new(1, n.id().cheap_clone(), m1.local_id().cheap_clone());
         m1.dead_node(&mut *members, d).await.unwrap();
+        let idx = *members.node_map.get(n.id()).unwrap();
+        let state = &mut members.nodes[idx].state;
+        state.state_change = state.state_change.sub(dead_for);
       }
     }
 
-    R::sleep(gossip_to_the_dead_time * 2).await;
     m1.reset_nodes().await;
 
     m1.push_pull_node(m2.advertise_address(), false)

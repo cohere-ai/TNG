@@ -1250,8 +1250,8 @@ where
     }
 
     // move_dead_nodes swaps nodes without updating node_map, so point every surviving
-    // node back at its index. The shuffle below keeps node_map correct only if it
-    // already is.
+    // node back at its index. The shuffle below updates the entries of the nodes it
+    // moves, so a node it leaves in place would keep a stale index.
     let members = &mut *memberlist;
     for (idx, member) in members.nodes.iter().enumerate() {
       if let Some(slot) = members.node_map.get_mut(member.state.id()) {
