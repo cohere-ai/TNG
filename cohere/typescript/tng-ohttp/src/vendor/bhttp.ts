@@ -6,8 +6,8 @@
 //
 // Modified by Cohere:
 // - `OhttpError` is imported from `@hpke/ohttp`.
-// - `encodeRequest` leaves scheme and authority empty and sends the URL's authority as a `Host`
-//   field, as TNG's ingress does.
+// - `encodeRequest` leaves scheme and authority empty and always sends one `Host` field: the
+//   caller's, or else the URL's authority, as TNG's ingress does.
 // - Decoding drops hop-by-hop fields instead of failing, since TNG's egress passes them on.
 //
 // Code that Cohere added or changed in behavior is marked with "Cohere:" comments.
@@ -52,12 +52,15 @@ function string(value: string): Uint8Array {
   return concat([encodeInteger(bytes.length), bytes]);
 }
 
-function fields(headers: Headers): Uint8Array {
-  const parts: Uint8Array[] = [];
+// Cohere: added `host`, written first in place of any `Host` in `headers`, so that exactly one is
+// sent (even if `Connection` names `host`) and it counts toward MAX_FIELDS_SIZE.
+function fields(headers: Headers, host?: string): Uint8Array {
+  const parts: Uint8Array[] = host === undefined ? [] : [string("host"), string(host)];
   const excluded = new Set(HOP_BY_HOP);
   for (const name of (headers.get("connection") ?? "").split(",")) {
     if (name.trim()) excluded.add(name.trim().toLowerCase());
   }
+  if (host !== undefined) excluded.add("host");
   headers.forEach((value, name) => {
     if (excluded.has(name)) return;
     parts.push(string(name), string(value));
@@ -75,15 +78,15 @@ export function encodeRequest(request: Request): ReadableStream<Uint8Array> {
   const url = new URL(request.url);
   // Cohere: upstream writes the URL's scheme and authority and no `Host` field. TNG's egress
   // turns that into an absolute-form request target with no `Host` header, which strict HTTP/1.1
-  // servers reject. Like TNG's ingress, leave scheme and authority empty and send `Host`.
+  // servers reject. Like TNG's ingress, leave scheme and authority empty and send `Host`: the
+  // caller's, or else the URL's authority.
   const control = concat([
     encodeInteger(2),
     string(request.method),
     string(""),
     string(""),
     string(url.pathname + url.search),
-    request.headers.has("host") ? new Uint8Array() : concat([string("host"), string(url.host)]),
-    fields(request.headers),
+    fields(request.headers, request.headers.get("host") ?? url.host),
   ]);
   return encode(control, request.body);
 }

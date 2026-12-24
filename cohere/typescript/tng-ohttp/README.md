@@ -39,7 +39,7 @@ const response = await open(await fetch(request));
 - Bodies stream both ways. The request body is sealed as it is uploaded, and the response body is
   decrypted as it is read. A truncated response makes reading its body fail.
 - Keys: X-Wing (post-quantum hybrid) is preferred, then X25519. AEADs: AES-256-GCM, then
-  AES-128-GCM, then ChaCha20-Poly1305: the first in that order that the key offers.
+  ChaCha20-Poly1305, then AES-128-GCM: the first in that order that the key offers.
 
 `open` throws `TngGatewayError` when the egress answers with anything other than an encrypted
 response. Its `response` is the egress's own, unread. A 422 means the egress doesn't have the key,

@@ -17,11 +17,12 @@ const KEMS = [
   { id: 0x0020, publicKeyLength: 32, create: () => new DhkemX25519HkdfSha256() },
 ];
 
-// The AEADs TNG accepts. The AES ones run in WebCrypto; ChaCha20-Poly1305 is pure JS.
+// The AEADs TNG accepts, 256-bit ones first: TNG pairs post-quantum keys with 256-bit
+// ciphers, and AES-128-GCM is offered only temporarily. AES-256-GCM runs in WebCrypto.
 const AEADS = [
   { id: 0x0002, create: () => new Aes256Gcm() },
-  { id: 0x0001, create: () => new Aes128Gcm() },
   { id: 0x0003, create: () => new Chacha20Poly1305() },
+  { id: 0x0001, create: () => new Aes128Gcm() },
 ];
 
 /** A sealed request and the means to open its response. */

@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { Aes256Gcm, HkdfSha256 } from "@hpke/core";
+import { Chacha20Poly1305 } from "@hpke/chacha20poly1305";
 import { XWing } from "@hpke/hybridkem-x-wing";
 import { createChunkedEncoding, createOhttpGateway, OhttpError, serializeKeyConfig } from "@hpke/ohttp";
 import { seal, TngGatewayError } from "../src/index.ts";
@@ -23,16 +24,21 @@ async function bytes(body: ReadableStream<Uint8Array> | null): Promise<Uint8Arra
 /** Seals `request`, then answers it as an egress would, with `answer` as the inner response. */
 async function roundTrip(
   answer: Response | Uint8Array,
-  { cut = 0, request = new Request("https://egress.test/v1/chat", { method: "POST", body: "hi" }) } = {},
+  {
+    cut = 0,
+    request = new Request("https://egress.test/v1/chat", { method: "POST", body: "hi" }),
+    keyList = keys,
+    aead = new Aes256Gcm() as Aes256Gcm | Chacha20Poly1305, // the one AEAD the gateway accepts
+  } = {},
 ) {
-  const { request: outer, open } = await seal(keys, request);
+  const { request: outer, open } = await seal(keyList, request);
   const body = await bytes(outer.body);
   const gateway = createOhttpGateway({
     keyId: 7,
     kem,
     privateKey: keyPair.privateKey,
     publicKey: keyPair.publicKey,
-    kdfAeadPairs: [{ kdf: new HkdfSha256(), aead: new Aes256Gcm() }],
+    kdfAeadPairs: [{ kdf: new HkdfSha256(), aead }],
     encoding: createChunkedEncoding(),
   });
   const prefixLength = 4 + new DataView(body.buffer).getUint32(0);
@@ -87,6 +93,21 @@ test("a Host header the caller sets is sent instead of the URL's, once", async (
   const { inner } = await roundTrip(new Response("ok"), { request });
   assert.ok(inner.includes("\x04host\x0fapi.example.com"), JSON.stringify(inner));
   assert.equal(inner.split("\x04host").length, 2, JSON.stringify(inner));
+});
+
+test("without AES-256-GCM, ChaCha20-Poly1305 is preferred to AES-128-GCM", async () => {
+  const keyList = serializeKeyConfig({ keyId: 7, kem: 0x647a, publicKey, cipherSuites: [{ kdf: 1, aead: 1 }, { kdf: 1, aead: 3 }] });
+  const { opened } = await roundTrip(new Response("ok"), { keyList, aead: new Chacha20Poly1305() });
+  assert.equal(await opened.text(), "ok");
+});
+
+test("exactly one Host is sent even when Connection names it", async () => {
+  for (const headers of [{ connection: "host" }, { host: "api.example.com", connection: "host" }]) {
+    const { inner } = await roundTrip(new Response("ok"), { request: new Request("https://egress.test/", { headers }) });
+    const host = "host" in headers ? "\x04host\x0fapi.example.com" : "\x04host\x0begress.test";
+    assert.ok(inner.includes(host), JSON.stringify(inner));
+    assert.equal(inner.split("\x04host").length, 2, JSON.stringify(inner));
+  }
 });
 
 test("hop-by-hop response fields are dropped", async () => {
