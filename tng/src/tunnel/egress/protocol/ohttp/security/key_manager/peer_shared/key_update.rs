@@ -2,7 +2,7 @@ pub mod pb {
     include!(concat!(env!("OUT_DIR"), "/tng.ohttp.key_update.rs"));
 }
 
-use anyhow::{anyhow, Context};
+use anyhow::{anyhow, bail, Context};
 use prost_types::Timestamp;
 use std::time::SystemTime;
 use zeroize::Zeroizing;
@@ -97,6 +97,10 @@ fn key_config_from_pb(
         .with_context(|| format!("kem value {} out of range for u16", value.kem))?;
     let kem = ohttp::hpke::Kem::try_from(kem_value)
         .with_context(|| anyhow!("unsupported KEM algorithm ID: {}", kem_value))?;
+    // A peer only shares keys for the KEMs every node creates keys for.
+    if !key_manager::KEMS.contains(&kem) {
+        bail!("the peer's key uses {kem:?}, which isn't accepted");
+    }
 
     let symmetric = value
         .symmetric
@@ -155,4 +159,34 @@ fn timestamp_to_system_time(ts: Option<Timestamp>) -> Result<SystemTime, anyhow:
     std::time::UNIX_EPOCH
         .checked_add(std::time::Duration::new(secs, ts.nanos as u32))
         .ok_or_else(|| anyhow!("invalid duration derived from timestamp"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn peer_key(aeads: &[ohttp::hpke::Aead]) -> pb::KeyConfig {
+        pb::KeyConfig {
+            key_id: 1,
+            kem: u16::from(ohttp::hpke::Kem::X25519Sha256).into(),
+            symmetric: aeads
+                .iter()
+                .map(|&aead| {
+                    pb::SymmetricSuite::from(&ohttp::SymmetricSuite::new(
+                        ohttp::hpke::Kdf::HkdfSha256,
+                        aead,
+                    ))
+                })
+                .collect(),
+            seed: vec![7; key_manager::KeySeed::LEN],
+        }
+    }
+
+    #[test]
+    fn peer_keys_must_use_an_accepted_kem() {
+        let mut key = peer_key(&[ohttp::hpke::Aead::ChaCha20Poly1305]);
+        key.kem = u16::from(ohttp::hpke::Kem::P256Sha256).into();
+        let error = key_config_from_pb(key).unwrap_err();
+        assert!(format!("{error:#}").contains("isn't accepted"), "{error:#}");
+    }
 }

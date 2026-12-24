@@ -28,6 +28,40 @@ use crate::TokioRuntime;
 /// Key ID (1 byte) plus KEM, KDF and AEAD IDs (2 bytes each).
 const OHTTP_REQUEST_HEADER_LEN: usize = 7;
 
+/// Classifies a failure to read or decrypt the start of an OHTTP request (RFC 9458).
+///
+/// - 422 when the request doesn't match or decrypt under the key, so a TNG ingress fetches new
+///   keys (Section 6.4).
+/// - 400 when the request is malformed or cut short (Section 5.2).
+/// - 500 for anything else, such as an internal error.
+///
+/// The decryptor reports its errors as an `io::Error` wrapping an `ohttp::Error`.
+fn ohttp_request_error(error: std::io::Error) -> TngError {
+    let ohttp_error = error
+        .get_ref()
+        .and_then(|inner| inner.downcast_ref::<ohttp::Error>());
+    match ohttp_error {
+        Some(
+            ohttp::Error::KeyId
+            | ohttp::Error::InvalidKem
+            | ohttp::Error::InvalidKeyType
+            | ohttp::Error::Unsupported
+            | ohttp::Error::Aead(_)
+            | ohttp::Error::Hpke(_),
+        ) => TngError::OHttpRequestUndecryptable(error.into()),
+        Some(
+            ohttp::Error::Truncated
+            | ohttp::Error::Format
+            | ohttp::Error::EmptyChunk
+            | ohttp::Error::ChunkTooLarge,
+        ) => TngError::InvalidOHttpRequest(error.into()),
+        None if error.kind() == std::io::ErrorKind::UnexpectedEof => {
+            TngError::InvalidOHttpRequest(error.into())
+        }
+        _ => TngError::OhttpError(error.into()),
+    }
+}
+
 impl OhttpServerApi {
     /// Interface 2: Process Encrypted Request
     /// x-tng-ohttp-api: /tng/tunnel (or user specified path via path_rewrites)
@@ -97,7 +131,7 @@ impl OhttpServerApi {
         reader
             .read_exact(&mut ohttp_header)
             .await
-            .map_err(ohttp::Error::from)?;
+            .map_err(ohttp_request_error)?;
         let key_id = ohttp_header[0];
 
         tracing::debug!(?metadata, key_id, "Received OHTTP request");
@@ -125,7 +159,7 @@ impl OhttpServerApi {
         plain_text
             .read_exact(&mut first_byte)
             .await
-            .map_err(ohttp::Error::from)?;
+            .map_err(ohttp_request_error)?;
         let (response_read, response_write) = tokio::io::duplex(OHTTP_STREAM_BUFFER_SIZE);
         let server_response = plain_text.response(response_write.compat())?;
 
@@ -281,6 +315,36 @@ mod tests {
 
     use super::*;
     use crate::tests::run_test_with_tokio_runtime;
+
+    #[test]
+    fn ohttp_request_errors_get_400_422_or_500() {
+        use axum::http::StatusCode;
+        use axum::response::IntoResponse as _;
+
+        let status = |error: std::io::Error| ohttp_request_error(error).into_response().status();
+        let wrapped = |error: ohttp::Error| std::io::Error::other(error);
+
+        assert_eq!(
+            status(wrapped(ohttp::Error::KeyId)),
+            StatusCode::UNPROCESSABLE_ENTITY
+        );
+        assert_eq!(
+            status(wrapped(ohttp::Error::Unsupported)),
+            StatusCode::UNPROCESSABLE_ENTITY
+        );
+        assert_eq!(
+            status(wrapped(ohttp::Error::Truncated)),
+            StatusCode::BAD_REQUEST
+        );
+        assert_eq!(
+            status(std::io::ErrorKind::UnexpectedEof.into()),
+            StatusCode::BAD_REQUEST
+        );
+        assert_eq!(
+            status(wrapped(ohttp::Error::Internal)),
+            StatusCode::INTERNAL_SERVER_ERROR
+        );
+    }
 
     /// Body fed from a channel; the flag is set once the channel closes and the body reaches EOF.
     fn channel_body() -> (
