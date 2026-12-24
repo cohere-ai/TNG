@@ -26,7 +26,7 @@ async function roundTrip(
   answer: Response | Uint8Array,
   {
     cut = 0,
-    request = new Request("https://egress.test/v1/chat", { method: "POST", body: "hi" }),
+    request = new Request("https://egress.test/v1/echo", { method: "POST", body: "hi" }),
     keyList = keys,
     aead = new Aes256Gcm() as Aes256Gcm | Chacha20Poly1305, // the one AEAD the gateway accepts
   } = {},
@@ -76,7 +76,7 @@ test("prefers X-Wing and AES-256-GCM, adds TNG's key hint and outer headers, and
   assert.deepEqual(body.subarray(0, 10), Uint8Array.of(0x00, 0x00, 0x04, 0xc6, 0x1a, 0xc3, 0x09, 0x0a, 0xc0, 0x09));
   assert.deepEqual(body.subarray(10, 10 + 1216), publicKey);
   // BHTTP: indeterminate request, POST, empty scheme and authority, path, then Host first.
-  assert.ok(inner.startsWith("\x02\x04POST\x00\x00\x08/v1/chat\x04host\x0begress.test"), JSON.stringify(inner));
+  assert.ok(inner.startsWith("\x02\x04POST\x00\x00\x08/v1/echo\x04host\x0begress.test"), JSON.stringify(inner));
   assert.equal(opened.status, 201);
   assert.equal(await opened.text(), "hello");
 });
@@ -89,7 +89,7 @@ test("falls back to X25519 when the list has no X-Wing key", async () => {
 });
 
 test("a Host header the caller sets is sent instead of the URL's, once", async () => {
-  const request = new Request("https://egress.test/v1/chat", { headers: { host: "api.example.com" } });
+  const request = new Request("https://egress.test/v1/echo", { headers: { host: "api.example.com" } });
   const { inner } = await roundTrip(new Response("ok"), { request });
   assert.ok(inner.includes("\x04host\x0fapi.example.com"), JSON.stringify(inner));
   assert.equal(inner.split("\x04host").length, 2, JSON.stringify(inner));

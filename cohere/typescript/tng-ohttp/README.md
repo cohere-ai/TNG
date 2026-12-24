@@ -2,8 +2,8 @@
 
 Seals HTTP requests for a TNG egress with OHTTP and opens its streamed responses, in TNG's
 tunnel format. For TypeScript code that talks to a TNG egress directly, without running
-tng-ingress or keeping any key state: Cloudflare Workers, Node 22.18+, and other runtimes with
-WHATWG `fetch` streams.
+tng-ingress or keeping any key state, in environments such as Node 22.18+ and Cloudflare Workers.
+Browsers aren't supported: most can't upload a streamed body. Use `tng-wasm` there.
 
 **Preview.** The API may change before 1.0.
 
@@ -26,14 +26,15 @@ const keys = new Uint8Array(await keyResponse.arrayBuffer());
 
 const { request, open } = await seal(
   keys,
-  new Request("https://egress.example.com/v1/chat", { method: "POST", headers, body }),
+  new Request("https://egress.example.com/api/items", { method: "POST", headers, body }),
 );
-request.headers.set("x-gateway-model-name", "command-a"); // outer routing headers, if any
+request.headers.set("x-routing-key", "route-a"); // outer routing headers, if any
 const response = await open(await fetch(request));
 ```
 
 - The inner request's URL is where the egress serves. Its path, query, headers and body are
-  encrypted. The model server sees its path and `Host`, which you can override with a `host` header.
+  encrypted. The upstream server behind the egress sees its path and `Host`, which you can
+  override with a `host` header.
 - `request` is a `POST /` to the same origin, with only TNG's tunnel headers. Add your routing
   headers to it.
 - Bodies stream both ways. The request body is sealed as it is uploaded, and the response body is
@@ -48,8 +49,9 @@ so fetch a fresh list. A streamed body can't be resent, so retrying is up to you
 ## What it doesn't do
 
 - Fetch or verify keys, or check when they expire.
-- What tng-ingress does around the encryption: forwarding some paths unencrypted (such as
-  `/v1/models`), promoting the body's `model` to a routing header, and mapping errors.
+- What tng-ingress does around the encryption: forwarding some paths unencrypted
+  (`direct_forward`), copying body fields into routing headers (`body_field_headers`), and
+  mapping errors.
 
 ## Development
 

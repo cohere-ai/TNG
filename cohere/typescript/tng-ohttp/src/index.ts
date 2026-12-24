@@ -47,7 +47,7 @@ export class TngGatewayError extends Error {
 /**
  * Encrypts `request` for a TNG egress. `keyConfigList` is the egress's `application/ohttp-keys`
  * key list, already verified by the caller. The request's URL is where the egress serves, and
- * its path and `Host` are what the model server sees. Bodies stream in both directions.
+ * its path and `Host` are what the upstream server behind the egress sees. Bodies stream in both directions.
  */
 export async function seal(keyConfigList: Uint8Array, request: Request): Promise<Sealed> {
   request.signal.throwIfAborted();

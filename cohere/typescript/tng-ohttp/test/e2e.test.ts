@@ -79,7 +79,7 @@ async function send(request: Request, keyList = keys): Promise<Response> {
   return open(await fetch(outer));
 }
 
-test("streams a request body; the model server gets an origin-form request with the caller's Host", async () => {
+test("streams a request body; the upstream gets an origin-form request with the caller's Host", async () => {
   const chunk = new Uint8Array(40_000).fill(97);
   const body = new ReadableStream({
     start(c) {
@@ -105,7 +105,7 @@ test("streams a request body; the model server gets an origin-form request with 
   });
 });
 
-test("streams the response as the model server sends it", async () => {
+test("streams the response as the upstream sends it", async () => {
   const res = await send(new Request(`${egressUrl}/sse`));
   const reader = res.body!.getReader();
   const decoder = new TextDecoder();
@@ -116,7 +116,7 @@ test("streams the response as the model server sends it", async () => {
   assert.equal(rest, "data: 1\n\ndata: 2\n\n");
 });
 
-test("passes the model server's error status through", async () => {
+test("passes the upstream's error status through", async () => {
   const res = await send(new Request(`${egressUrl}/too-many`, { method: "POST", body: "{}" }));
   assert.equal(res.status, 429);
   assert.deepEqual(await res.json(), { message: "slow down" });

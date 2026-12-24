@@ -166,7 +166,7 @@ async function readFields(
       if (!/^[!#$%&'*+.^_`|~0-9a-z-]+$/.test(name)) {
         throw new OhttpError("Invalid binary HTTP field name");
       }
-      // Cohere: upstream rejects hop-by-hop fields. TNG's egress passes on the model server's
+      // Cohere: upstream rejects hop-by-hop fields. TNG's egress passes on the upstream server's
       // (such as `transfer-encoding: chunked`), which describe the egress's own connection, so
       // drop them instead.
       if (!HOP_BY_HOP.has(name)) parseValue(() => result.append(name, value));
