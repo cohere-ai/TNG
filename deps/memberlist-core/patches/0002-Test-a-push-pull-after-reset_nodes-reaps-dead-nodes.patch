@@ -1,0 +1,111 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: "update.sh" <update.sh@invalid>
+Date: Thu, 24 Dec 2026 01:11:44 +0000
+Subject: [PATCH] Test a push/pull after reset_nodes reaps dead nodes
+
+Adds reset_nodes_then_push_pull to the exported state test cases. It
+needs a transport, so TNG runs it over memberlist-net's TCP transport
+(test_memberlist_push_pull_after_reaping_dead_nodes in tng's
+peer_shared/serf.rs).
+---
+ src/state/tests.rs | 87 ++++++++++++++++++++++++++++++++++++++++++++++
+ 1 file changed, 87 insertions(+)
+
+diff --git a/src/state/tests.rs b/src/state/tests.rs
+index a0a9ae6..b668069 100644
+--- a/src/state/tests.rs
++++ b/src/state/tests.rs
+@@ -813,6 +813,93 @@ pub async fn reset_nodes<T, R>(
+   m1.shutdown().await.unwrap();
+ }
+ 
++/// Unit test that a push/pull still works after `reset_nodes` reaps dead nodes.
++///
++/// Reaping moves the dead nodes to the end of the node list and trims them, which can
++/// leave the indices `node_map` holds for the surviving nodes past the end of the list.
++/// The push/pull then merges the peer's state, looks the peer up through `node_map`, and
++/// panics with an index out of bounds. The shuffle at the end of `reset_nodes` repairs
++/// most of the stale indices, so the test reaps several times.
++pub async fn reset_nodes_then_push_pull<T, R>(
++  t1: T,
++  t1_opts: Options,
++  t2: T,
++  t2_opts: Options,
++  dead: Vec<Node<T::Id, T::ResolvedAddress>>,
++) where
++  T: Transport<Runtime = R>,
++  R: RuntimeLite,
++{
++  const ROUNDS: usize = 16;
++  let gossip_to_the_dead_time = Duration::from_millis(50);
++
++  // No probe or push/pull tickers, so that only the test reaps and exchanges state.
++  let m1: Memberlist<T> = host_memberlist(
++    t1,
++    t1_opts
++      .with_probe_interval(Duration::ZERO)
++      .with_push_pull_interval(Duration::ZERO)
++      .with_gossip_to_the_dead_time(gossip_to_the_dead_time),
++  )
++  .await
++  .unwrap();
++  let m2: Memberlist<T> = host_memberlist(
++    t2,
++    t2_opts
++      .with_probe_interval(Duration::ZERO)
++      .with_push_pull_interval(Duration::ZERO),
++  )
++  .await
++  .unwrap();
++
++  m1.alive_node(Alive::new(1, m1.advertise_node()), None, true)
++    .await;
++  m2.alive_node(Alive::new(1, m2.advertise_node()), None, true)
++    .await;
++  m1.alive_node(Alive::new(1, m2.advertise_node()), None, false)
++    .await;
++
++  for round in 0..ROUNDS {
++    for n in &dead {
++      m1.alive_node(Alive::new(1, n.cheap_clone()), None, false)
++        .await;
++    }
++    {
++      let mut members = m1.inner.nodes.write().await;
++      for n in &dead {
++        let d = Dead::new(1, n.id().cheap_clone(), m1.local_id().cheap_clone());
++        m1.dead_node(&mut *members, d).await.unwrap();
++      }
++    }
++
++    R::sleep(gossip_to_the_dead_time * 2).await;
++    m1.reset_nodes().await;
++
++    m1.push_pull_node(m2.advertise_address(), false)
++      .await
++      .unwrap();
++
++    let members = m1.inner.nodes.read().await;
++    assert_eq!(
++      members.nodes.len(),
++      2,
++      "round {round}: the dead nodes were not reaped"
++    );
++    assert_eq!(members.node_map.len(), members.nodes.len(), "round {round}");
++    for (idx, member) in members.nodes.iter().enumerate() {
++      assert_eq!(
++        members.node_map.get(member.state.id()).copied(),
++        Some(idx),
++        "round {round}: node_map points {} at the wrong index",
++        member.state.id(),
++      );
++    }
++  }
++
++  m1.shutdown().await.unwrap();
++  m2.shutdown().await.unwrap();
++}
++
+ async fn ack_handler_exists<R: RuntimeLite>(m: &AckManager<R>, idx: u32) -> bool {
+   let acks = m.0.lock();
+   acks.contains_key(&idx)

@@ -188,6 +188,12 @@ rev = "d487809188c3c92e397bc92e2cb2a85eb982c980"
 [patch.crates-io.intel-tee-quote-verification-sys]
 path = "deps/intel-tee-quote-verification-sys/generated"
 
+# serf's gossip layer, 0.8.5 with a fix for a panic that stops the push/pull sync after
+# dead peers are reaped. No release has the fix yet: the 0.8 branch still has the bug, and
+# main is a rewrite serf cannot use. See deps/memberlist-core/README.md.
+[patch.crates-io.memberlist-core]
+path = "deps/memberlist-core/generated"
+
 # Trustee takes the safe wrapper over that crate from Intel's git repository at DCAP_1.27,
 # and Cargo clones git dependencies with every submodule (boringssl, krb5, ...), which costs
 # minutes per CI job. crates.io 0.4.0 is published from that same commit (ecdb68e).

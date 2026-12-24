@@ -112,6 +112,8 @@ COPY --from=builder /out/bin/tng /usr/local/bin/tng
 # Notices for the third-party code the TDX verifier compiles into tng. Copied whether or not TDX
 # is built, as a COPY cannot depend on a build argument.
 COPY deps/intel-tee-quote-verification-sys/generated/licenses/ /usr/share/licenses/tng/intel-tee-quote-verification-sys/
+# memberlist-core is MPL-2.0, and tng compiles in a modified copy (deps/memberlist-core).
+COPY deps/memberlist-core/generated/licenses/ /usr/share/licenses/tng/memberlist-core/
 
 FROM runtime-base AS tng
 

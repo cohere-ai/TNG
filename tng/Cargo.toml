@@ -142,6 +142,8 @@ shadow-rs = {workspace = true, default-features = false, features = ["tzdb", "bu
 [dev-dependencies]
 ctor = {workspace = true}
 hyper = {workspace = true, features = ["http1", "http2", "client", "server"]}
+# For the test cases deps/memberlist-core exports; see the test in peer_shared/serf.rs.
+memberlist = {version = "0.8.5", default-features = false, features = ["test"]}
 once_cell = {workspace = true}
 portpicker = {workspace = true}
 serial_test = {workspace = true}
