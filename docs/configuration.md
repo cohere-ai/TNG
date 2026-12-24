@@ -1042,6 +1042,17 @@ The OHTTP capability can be enabled by specifying the `ohttp` field in the `add_
 
     TLS is supported for direct-forwarded requests: if `out.scheme` is set to `"https"`, the forwarded request will use HTTPS. Custom CA certificates from `tls_ca_certs` are also respected.
 
+- **`relay_upstream_errors`** (array [RelayUpstreamError], optional, default is an empty array): Error statuses from an upstream that isn't a TNG peer, such as a gateway, that the ingress passes on to its client instead of its own error. Without a rule, such an upstream's 4xx (other than `422`) reaches the client with its status and its body wrapped in TNG's error body, but without its headers, and any other status becomes TNG's own `500` or `502`. A listed status keeps its status, the chosen headers and its body. Relayed responses carry `x-tng-upstream-relay: 1` and never carry `x-tng-attestation-token`. This applies to responses the ingress serves, not to the Python and JavaScript SDKs.
+
+    - **`status`** (integer): A 4xx or 5xx status, other than `422`, which tells TNG to fetch a new key config. Each status can be listed once.
+    - **`headers`** (array [string], optional, default is an empty array): Upstream response headers to copy. `x-tng-*` headers, hop-by-hop headers, `set-cookie`, `location`, `content-length` and `content-type` can't be listed.
+    - **`body`** (string, optional, default `"wrapped"`): `"wrapped"` puts the body in TNG's error body as `upstream_body`. `"raw"` sends it unchanged, keeping its `content-type` only for JSON. Either way it's cut to 4096 characters.
+
+    Example: `[{"status": 503, "headers": ["retry-after"], "body": "raw"}]` passes on a gateway's `503 Service Unavailable` and its `Retry-After`, so the client knows when to retry.
+
+> [!WARNING]
+> A `"raw"` body comes from the infrastructure between the ingress and the egress, not from the attested egress, and can look exactly like an error from the service behind the egress. Only `x-tng-upstream-relay` and the missing `x-tng-attestation-token` tell them apart. Use `"raw"` only for statuses whose body you control.
+
 > [!NOTE]
 > For syntax information about regular expressions, please refer to the <a href="#regex">Regular Expressions</a> section.
 

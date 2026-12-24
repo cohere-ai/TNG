@@ -1,5 +1,6 @@
 pub mod client;
 mod path_rewrite;
+mod relay;
 
 use std::{collections::HashMap, sync::Arc};
 
@@ -15,6 +16,7 @@ use crate::{
         ingress::protocol::ohttp::security::{
             client::{fetch_verified_key_config, OHttpClient, VerifiedKeyConfig},
             path_rewrite::PathRewriteGroup,
+            relay::UpstreamErrorRelay,
         },
         ohttp::protocol::header::OhttpApi,
         ra_context::RaContext,
@@ -23,6 +25,7 @@ use crate::{
     AttestationResult, TokioRuntime, HTTP_REQUEST_USER_AGENT_HEADER,
 };
 use anyhow::{Context, Result};
+use axum::response::IntoResponse as _;
 use http::{header, header::HeaderName, HeaderValue};
 use tokio::sync::{OnceCell, RwLock};
 use url::Url;
@@ -126,6 +129,7 @@ pub struct OHttpSecurityLayer {
     body_field_headers: Vec<(String, HeaderName)>,
     key_refresh_before_expiry_seconds: Option<u64>,
     direct_forward_detector: Option<DirectForwardTrafficDetector>,
+    upstream_error_relay: UpstreamErrorRelay,
     runtime: TokioRuntime,
 }
 
@@ -227,6 +231,9 @@ impl OHttpSecurityLayer {
             .context("Failed to initialize direct_forward detector")
             .map_err(TngError::InvalidParameter)?;
 
+        let upstream_error_relay = UpstreamErrorRelay::new(&ohttp_args.relay_upstream_errors)
+            .map_err(TngError::InvalidParameter)?;
+
         Ok(Self {
             ra_context,
             http_client: Arc::new(http_client),
@@ -237,6 +244,7 @@ impl OHttpSecurityLayer {
             body_field_headers,
             key_refresh_before_expiry_seconds: ohttp_args.key_refresh_before_expiry_seconds,
             direct_forward_detector,
+            upstream_error_relay,
             runtime,
         })
     }
@@ -282,6 +290,14 @@ impl OHttpSecurityLayer {
             tracing::error!(?error, "Failed to forward HTTP request");
             error
         })
+    }
+
+    /// The response for `error`: the upstream's own, if `error` was caused by an upstream error
+    /// whose status `relay_upstream_errors` lists, otherwise TNG's.
+    pub fn error_response(&self, error: TngError) -> axum::response::Response {
+        self.upstream_error_relay
+            .response(&error)
+            .unwrap_or_else(|| error.into_response())
     }
 
     async fn promote_body_fields_to_headers(
