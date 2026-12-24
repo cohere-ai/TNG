@@ -239,6 +239,12 @@ pub struct OHttpArgs {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub key_refresh_before_expiry_seconds: Option<u64>,
 
+    /// Seconds without requests after which an endpoint's cached key config and
+    /// attestation result are no longer used, so the next request fetches them
+    /// again. Defaults to 3600 when not specified.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub endpoint_idle_timeout_seconds: Option<u64>,
+
     #[serde(default)]
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub tls_ca_certs: Vec<String>,
@@ -548,6 +554,15 @@ mod tests {
                 "{error}"
             );
         }
+        Ok(())
+    }
+
+    #[test]
+    fn test_ohttp_args_endpoint_idle_timeout_seconds() -> Result<()> {
+        let parse = |value| serde_json::from_value::<super::OHttpArgs>(value);
+        assert_eq!(parse(json!({}))?.endpoint_idle_timeout_seconds, None);
+        let args = json!({ "endpoint_idle_timeout_seconds": 300 });
+        assert_eq!(parse(args)?.endpoint_idle_timeout_seconds, Some(300));
         Ok(())
     }
 }

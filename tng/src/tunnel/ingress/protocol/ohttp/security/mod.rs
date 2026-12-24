@@ -125,6 +125,7 @@ pub struct OHttpSecurityLayer {
     tunnel_only_header_names: Vec<HeaderName>,
     body_field_headers: Vec<(String, HeaderName)>,
     key_refresh_before_expiry_seconds: Option<u64>,
+    endpoint_idle_timeout_seconds: Option<u64>,
     direct_forward_detector: Option<DirectForwardTrafficDetector>,
     runtime: TokioRuntime,
 }
@@ -236,6 +237,7 @@ impl OHttpSecurityLayer {
             tunnel_only_header_names,
             body_field_headers,
             key_refresh_before_expiry_seconds: ohttp_args.key_refresh_before_expiry_seconds,
+            endpoint_idle_timeout_seconds: ohttp_args.endpoint_idle_timeout_seconds,
             direct_forward_detector,
             runtime,
         })
@@ -455,6 +457,7 @@ impl OHttpSecurityLayer {
                     base_url,
                     forward_headers,
                     self.key_refresh_before_expiry_seconds,
+                    self.endpoint_idle_timeout_seconds,
                     self.runtime.clone(),
                 )
                 .await

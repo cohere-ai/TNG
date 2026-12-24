@@ -24,6 +24,7 @@ _DEFAULT_BODY_FIELD_HEADERS: list = [
 ]
 
 _DEFAULT_KEY_REFRESH_BEFORE_EXPIRY_SECONDS = 10
+_DEFAULT_ENDPOINT_IDLE_TIMEOUT_SECONDS = 300
 
 _DEFAULT_VERIFY: list = [
     {
@@ -82,6 +83,7 @@ def _apply_ohttp_defaults(ohttp: Optional[dict]) -> dict:
     ohttp.setdefault("forward_headers", list(_DEFAULT_FORWARD_HEADERS))
     ohttp.setdefault("body_field_headers", copy.deepcopy(_DEFAULT_BODY_FIELD_HEADERS))
     ohttp.setdefault("key_refresh_before_expiry_seconds", _DEFAULT_KEY_REFRESH_BEFORE_EXPIRY_SECONDS)
+    ohttp.setdefault("endpoint_idle_timeout_seconds", _DEFAULT_ENDPOINT_IDLE_TIMEOUT_SECONDS)
     return ohttp
 
 

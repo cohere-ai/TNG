@@ -1005,6 +1005,7 @@ The OHTTP capability can be enabled by specifying the `ohttp` field in the `add_
     - **`substitution`** (string): When the original path of an HTTP request matches `match_regex`, the path of the OHTTP traffic will be replaced entirely with the value of `substitution`.
 
 - **`key_refresh_before_expiry_seconds`** (integer, optional, default `0`): If an OHTTP public key stored in the ingress cache is about to expire, this field allows us to trigger a background refresh earlier than the actual expiration time. A non-zero value mitigates a race condition where the ingress sends a request encrypted with a public key whose private key may have already been evicted on the egress by the time the request reaches it. When set to `0` (the default), the refresh asynchronously occurs once the key expires.
+- **`endpoint_idle_timeout_seconds`** (integer, optional, default `3600`): Seconds without requests after which the ingress stops using an endpoint's cached key config and attestation result, and stops refreshing them. The next request fetches them again.
 
 - **`forward_headers`** (array [string | ForwardHeader], optional, default is an empty array): A list of HTTP headers that should be copied from the inner (plaintext) HTTP request and forwarded in the clear on the outer OHTTP request. This allows L7 gateways to inspect these headers for routing and load balancing without decrypting the request body. Each entry is either a header name or an object:
 

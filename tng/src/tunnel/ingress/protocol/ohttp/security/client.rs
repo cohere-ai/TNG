@@ -59,7 +59,7 @@ use crate::{
 
 const DEFAULT_KEY_CONFIG_REFRESH_SECOND: u64 = 5 * 60; // 5 minutes
 const DEFAULT_KEY_REFRESH_BEFORE_EXPIRY_SECONDS: u64 = 0;
-const KEY_CONFIG_IDLE_TIMEOUT: Duration = Duration::from_secs(60 * 60);
+const DEFAULT_ENDPOINT_IDLE_TIMEOUT_SECONDS: u64 = 60 * 60; // 1 hour
 
 /// The KEMs this ingress encrypts to, most preferred first: X-Wing, a post-quantum hybrid, then
 /// X25519. The server's list order doesn't matter.
@@ -118,10 +118,14 @@ impl OHttpClient {
         base_url: Url,
         forward_headers: reqwest::header::HeaderMap,
         key_refresh_before_expiry_seconds: Option<u64>,
+        endpoint_idle_timeout_seconds: Option<u64>,
         runtime: TokioRuntime,
     ) -> Result<Self> {
         let refresh_before_expiry = Duration::from_secs(
             key_refresh_before_expiry_seconds.unwrap_or(DEFAULT_KEY_REFRESH_BEFORE_EXPIRY_SECONDS),
+        );
+        let idle_timeout = Duration::from_secs(
+            endpoint_idle_timeout_seconds.unwrap_or(DEFAULT_ENDPOINT_IDLE_TIMEOUT_SECONDS),
         );
 
         let refresh_strategy = RefreshStrategy::Periodically {
@@ -140,7 +144,7 @@ impl OHttpClient {
         let key_store_value = MaybeCached::new_with_idle_timeout(
             runtime.clone(),
             refresh_strategy,
-            Some(KEY_CONFIG_IDLE_TIMEOUT),
+            Some(idle_timeout),
             {
                 let inner = inner.clone();
                 move || {

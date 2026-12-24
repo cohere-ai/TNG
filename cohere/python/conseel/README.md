@@ -82,5 +82,6 @@ defaults:
   recommended for production).
 - **`ohttp`** — Defaults include forwarding `authorization` headers and
   promoting the `model` JSON body field to `x-gateway-model-name` via
-  `body_field_headers`, and refreshing OHTTP keys 10 seconds before they expire
-  (`key_refresh_before_expiry_seconds`).
+  `body_field_headers`, refreshing OHTTP keys 10 seconds before they expire
+  (`key_refresh_before_expiry_seconds`), and fetching keys again after 300
+  seconds without requests (`endpoint_idle_timeout_seconds`).
