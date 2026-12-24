@@ -13,6 +13,7 @@ use crate::{
             stream_manager::NextStream,
         },
         ra_context::RaContext,
+        service_metrics::OhttpMetrics,
         utils::direct_forward::DirectForwardTrafficDetector,
     },
     CommonStreamTrait, TokioRuntime,
@@ -34,6 +35,7 @@ impl OHttpSecurityLayer {
         ra_context: Arc<RaContext>,
         ohttp_args: OHttpArgs,
         direct_forward_detector: Option<DirectForwardTrafficDetector>,
+        ohttp_metrics: OhttpMetrics,
         runtime: TokioRuntime,
     ) -> Result<Self> {
         Ok(Self {
@@ -42,6 +44,7 @@ impl OHttpSecurityLayer {
                 ra_context,
                 ohttp_args,
                 direct_forward_detector,
+                ohttp_metrics,
                 runtime,
             )
             .await?,

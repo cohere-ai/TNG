@@ -15,6 +15,7 @@ use tower_http::{
 };
 
 use crate::tunnel::ra_context::RaContext;
+use crate::tunnel::service_metrics::OhttpMetrics;
 use crate::tunnel::utils::direct_forward::DirectForwardTrafficDetector;
 use crate::{
     config::egress::{CorsConfig, OHttpArgs},
@@ -41,6 +42,8 @@ pub struct OhttpServer {
     direct_forward_detector: Option<Arc<DirectForwardTrafficDetector>>,
     /// The configuration for the CORS
     cors_layer: Option<CorsLayer>,
+    /// Counters for requests rejected before they are forwarded upstream
+    metrics: OhttpMetrics,
 }
 
 impl OhttpServer {
@@ -49,6 +52,7 @@ impl OhttpServer {
         ra_context: Arc<RaContext>,
         ohttp_args: OHttpArgs,
         direct_forward_detector: Option<DirectForwardTrafficDetector>,
+        metrics: OhttpMetrics,
         runtime: TokioRuntime,
     ) -> Result<Self> {
         Ok(Self {
@@ -58,6 +62,7 @@ impl OhttpServer {
                 Some(cors_config) => Some(Self::construct_cors_layer(cors_config)?),
                 None => None,
             },
+            metrics,
         })
     }
 
@@ -134,12 +139,14 @@ impl OhttpServer {
         let router = Router::new().fallback({
             let api = Arc::clone(&self.api);
             let direct_forward_detector = self.direct_forward_detector.clone();
+            let metrics = self.metrics.clone();
             move |State(state): State<TngStreamContext>, req| async move {
                 handler(state, api.clone(), direct_forward_detector.clone(), req)
                     .await
                     .map_err(|error: TngError| {
                         // Let's log the error before return to client
                         tracing::error!(?error, "OHTTP server failed to handle request");
+                        metrics.record_error(&error);
                         error
                     })
             }
