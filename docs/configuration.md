@@ -1575,6 +1575,13 @@ In TNG, we provide the following Metrics:
         <td><a href="#metric_labels">Service labels</a></td>
         <td>Startup attestation self-check failed (1) or passed (0). Not recorded when the check is disabled.</td>
     </tr>
+    <tr>
+        <td>egress</td>
+        <td><code>tng_ohttp_key_not_found</code></td>
+        <td>Counter</td>
+        <td><a href="#metric_labels">Service labels</a></td>
+        <td>Total number of OHTTP requests rejected because no server key matched the key ID or public key the client used, for example a key that has since been rotated out. These requests are rejected before they are forwarded, so <code>tng_cx_failed</code> does not count them.</td>
+    </tr>
 </table>
 
 <span id="metric_labels">Export labels for ingress/egress</span> are as follows:

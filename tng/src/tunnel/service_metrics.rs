@@ -150,12 +150,49 @@ impl IngressMetrics {
     }
 }
 
+/// Metrics for OHTTP requests that an egress rejects before forwarding them upstream.
+#[derive(Debug, Clone)]
+pub struct OhttpMetrics {
+    key_not_found: AttributedCounter<Counter<u64>, u64>,
+}
+
+impl OhttpMetrics {
+    #[cfg(test)]
+    pub(crate) fn noop() -> Self {
+        use crate::observability::metric::simple_exporter::noop::NoopMeterProvider;
+
+        Self::new(
+            &NoopMeterProvider::new().meter("tng"),
+            Arc::new(IndexMap::new()),
+        )
+    }
+
+    fn new(meter: &Meter, attributes: Arc<IndexMap<String, String>>) -> Self {
+        // The key ID and public key are not labels: keys rotate, so they would grow cardinality.
+        let key_not_found = meter
+            .u64_counter("tng_ohttp_key_not_found")
+            .with_description(
+                "Total number of OHTTP requests rejected because no server key matched the key ID or public key the client used",
+            )
+            .build()
+            .with_attributes(attributes);
+        key_not_found.add(0);
+
+        Self { key_not_found }
+    }
+
+    pub fn record_key_not_found(&self) {
+        self.key_not_found.add(1);
+    }
+}
+
 /// Egress metrics with connection and byte counters split by `traffic="encrypted"|"direct"`.
 #[derive(Debug, Clone)]
 pub struct EgressMetrics {
     encrypted: TrafficMetrics,
     direct: TrafficMetrics,
     attestation: AttestationMetrics,
+    ohttp: OhttpMetrics,
 }
 
 impl EgressMetrics {
@@ -165,11 +202,19 @@ impl EgressMetrics {
             attrs.insert("traffic".to_owned(), kind.to_owned());
             TrafficMetrics::new(meter, Arc::new(attrs))
         };
+        let encrypted = with_traffic("encrypted");
+        let direct = with_traffic("direct");
+        let base_attributes = Arc::new(base_attributes);
         Self {
-            encrypted: with_traffic("encrypted"),
-            direct: with_traffic("direct"),
-            attestation: AttestationMetrics::new(meter, Arc::new(base_attributes)),
+            encrypted,
+            direct,
+            attestation: AttestationMetrics::new(meter, base_attributes.clone()),
+            ohttp: OhttpMetrics::new(meter, base_attributes),
         }
+    }
+
+    pub fn ohttp(&self) -> OhttpMetrics {
+        self.ohttp.clone()
     }
 
     pub fn for_secured(&self, secured: bool) -> &TrafficMetrics {
@@ -294,5 +339,42 @@ mod tests {
                 "{name}{{traffic=\"{traffic}\"}}"
             );
         }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn exports_ohttp_key_not_found_with_egress_attributes() {
+        let (sender, receiver) = std::sync::mpsc::channel();
+        let exporter: Arc<dyn SimpleMetricExporter + Send + Sync> =
+            Arc::new(move |metrics: &[SimpleMetric]| {
+                for m in metrics {
+                    let _ = sender.send((m.name.clone(), m.attributes.clone(), m.value.as_i64()));
+                }
+                Ok(())
+            });
+        let provider = MetricExporterInstance::Simple(3600, exporter).into_sdk_meter_provider();
+        let creator = ServiceMetricsCreator::new_creator(Arc::new(provider.clone()));
+        let with_egress_id = |id: &str| IndexMap::from([("egress_id".to_owned(), id.to_owned())]);
+        let metrics = creator.new_egress_metrics(with_egress_id("0"));
+        // Never fails, so it must still export 0 for increase() to see the first failure.
+        let idle = creator.new_egress_metrics(with_egress_id("1"));
+
+        let ohttp = metrics.ohttp();
+        ohttp.record_key_not_found();
+        ohttp.record_key_not_found();
+
+        drop((ohttp, metrics, idle, creator));
+        provider.shutdown().unwrap();
+
+        // Only the egress attributes are labels, never the key ID or traffic kind.
+        let exported: HashMap<Vec<(String, String)>, Option<i64>> = receiver
+            .try_iter()
+            .filter(|(name, _, _)| name == "tng_ohttp_key_not_found")
+            .map(|(_, attributes, value)| (attributes.into_iter().collect(), value))
+            .collect();
+        let labels = |id: &str| vec![("egress_id".to_owned(), id.to_owned())];
+        assert_eq!(
+            exported,
+            HashMap::from([(labels("0"), Some(2)), (labels("1"), Some(0))])
+        );
     }
 }

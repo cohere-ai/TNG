@@ -13,7 +13,7 @@ use crate::{
             stream_manager::NextStream,
         },
         ra_context::RaContext,
-        service_metrics::AttestationMetrics,
+        service_metrics::{AttestationMetrics, OhttpMetrics},
         stream::CommonStreamTrait,
         utils::runtime::TokioRuntime,
     },
@@ -55,6 +55,7 @@ impl TrustedStreamManager {
     pub async fn new(
         common_args: &CommonArgs,
         attestation_metrics: AttestationMetrics,
+        ohttp_metrics: OhttpMetrics,
         runtime: TokioRuntime,
     ) -> Result<Self> {
         if common_args.ohttp.is_some() && common_args.ra_args.verify.is_some() {
@@ -77,6 +78,7 @@ impl TrustedStreamManager {
                     ra_context,
                     ohttp.clone(),
                     transport_layer.take_direct_forward_detector(),
+                    ohttp_metrics,
                     runtime.clone(),
                 )
                 .await?,
@@ -154,8 +156,13 @@ mod tests {
                 "ohttp": {},
                 "verify": {"as_addr": "http://127.0.0.1:8080/", "policy_ids": ["default"]}
             }))?;
-            let Err(error) =
-                TrustedStreamManager::new(&common_args, AttestationMetrics::noop(), runtime).await
+            let Err(error) = TrustedStreamManager::new(
+                &common_args,
+                AttestationMetrics::noop(),
+                OhttpMetrics::noop(),
+                runtime,
+            )
+            .await
             else {
                 bail!("egress started with 'verify' and 'ohttp'");
             };
@@ -238,7 +245,13 @@ mod tests {
             "no_ra": true
         }))?;
         Ok(Arc::new(
-            TrustedStreamManager::new(&common_args, AttestationMetrics::noop(), runtime).await?,
+            TrustedStreamManager::new(
+                &common_args,
+                AttestationMetrics::noop(),
+                OhttpMetrics::noop(),
+                runtime,
+            )
+            .await?,
         ))
     }
 
