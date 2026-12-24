@@ -485,7 +485,51 @@ impl Drop for PeerSharedKeyManager {
 #[cfg(test)]
 mod tests {
     use super::is_local_addr;
+    use memberlist_core::tests::state::reset_nodes_then_push_pull;
+    use serf::agnostic::tokio::TokioRuntime;
+    use serf::net::resolver::socket_addr::SocketAddrResolver;
+    use serf::net::stream_layer::tcp::Tcp;
+    use serf::net::{NetTransport, NetTransportOptions, NodeId};
+    use serf::transport::{Node, Transport};
+    use serf::MemberlistOptions;
     use std::net::SocketAddr;
+
+    type TcpTransport =
+        NetTransport<NodeId, SocketAddrResolver<TokioRuntime>, Tcp<TokioRuntime>, TokioRuntime>;
+
+    async fn tcp_transport(id: &str) -> TcpTransport {
+        let mut opts =
+            NetTransportOptions::<NodeId, _, Tcp<TokioRuntime>>::with_stream_layer_options(
+                NodeId::new(id).unwrap(),
+                (),
+            );
+        opts.add_bind_address(SocketAddr::from(([127, 0, 0, 1], 0)));
+        NetTransport::new(opts).await.unwrap()
+    }
+
+    /// Reaping dead peers used to leave memberlist-core's node index stale, so the next
+    /// push/pull panicked and stopped the periodic state sync. Fixed by deps/memberlist-core.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn test_memberlist_push_pull_after_reaping_dead_nodes() {
+        let t1 = tcp_transport("reset-push-pull-1").await;
+        let t2 = tcp_transport("reset-push-pull-2").await;
+        // Peers that leave, as in a scale-down. They are never contacted.
+        let port = t1.advertise_address().port();
+        let dead = (0..3)
+            .map(|i| {
+                let addr: SocketAddr = format!("127.0.1.{}:{port}", 200 + i).parse().unwrap();
+                Node::new(NodeId::new(format!("dead-{i}")).unwrap(), addr)
+            })
+            .collect();
+        reset_nodes_then_push_pull(
+            t1,
+            MemberlistOptions::lan(),
+            t2,
+            MemberlistOptions::lan(),
+            dead,
+        )
+        .await;
+    }
 
     #[test]
     fn test_is_local_addr() {

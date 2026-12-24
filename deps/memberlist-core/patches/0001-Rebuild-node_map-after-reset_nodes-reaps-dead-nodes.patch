@@ -1,0 +1,39 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: "update.sh" <update.sh@invalid>
+Date: Thu, 24 Dec 2026 01:11:44 +0000
+Subject: [PATCH] Rebuild node_map after reset_nodes reaps dead nodes
+
+move_dead_nodes swaps dead nodes to the end of the node list without
+updating node_map, and reset_nodes then trims them. A surviving node
+swapped forward keeps its old index in node_map, which can now be past
+the end of the list. The shuffle that follows only repairs the entries
+of the nodes it moves, so a stale index can survive it, and the next
+lookup through node_map, such as merging a peer's state in a push/pull,
+panics with an index out of bounds or acts on the wrong node.
+
+Point every surviving node back at its index before the shuffle.
+---
+ src/state.rs | 10 ++++++++++
+ 1 file changed, 10 insertions(+)
+
+diff --git a/src/state.rs b/src/state.rs
+index cf82dd4..fbee984 100644
+--- a/src/state.rs
++++ b/src/state.rs
+@@ -1249,6 +1249,16 @@ where
+       i += 1;
+     }
+ 
++    // move_dead_nodes swaps nodes without updating node_map, so point every surviving
++    // node back at its index. The shuffle below updates the entries of the nodes it
++    // moves, so a node it leaves in place would keep a stale index.
++    let members = &mut *memberlist;
++    for (idx, member) in members.nodes.iter().enumerate() {
++      if let Some(slot) = members.node_map.get_mut(member.state.id()) {
++        *slot = idx;
++      }
++    }
++
+     // Update num_nodes after we've trimmed the dead nodes
+     self
+       .inner

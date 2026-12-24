@@ -4432,8 +4432,6 @@ dependencies = [
 [[package]]
 name = "memberlist-core"
 version = "0.8.5"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "7b4da11ffe4e3f5187cf308c6547512714aace0236d935177e30e5f73784c035"
 dependencies = [
  "aead 0.5.2",
  "aes-gcm 0.10.3",
@@ -4470,6 +4468,7 @@ dependencies = [
  "smol_str 0.3.6",
  "thiserror 2.0.20",
  "tracing",
+ "tracing-subscriber",
  "triomphe",
  "varing",
  "viewit",
@@ -8561,6 +8560,7 @@ dependencies = [
  "hyper-util",
  "indexmap 2.14.0",
  "itertools 0.14.0",
+ "memberlist-core",
  "nix 0.30.1",
  "notify",
  "ohttp",

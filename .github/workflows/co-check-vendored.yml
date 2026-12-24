@@ -1,7 +1,7 @@
 name: Cohere Vendored Crate Check
 
-# deps/intel-tee-quote-verification-sys/generated/ must be exactly Intel's crate plus
-# patches/series. Regenerate it and fail if anything differs.
+# Each deps/*/generated/ must be exactly its upstream crate plus patches/series. Regenerate
+# it and fail if anything differs.
 on:
   push:
     branches:
@@ -10,10 +10,12 @@ on:
       - "v*.*.*"
     paths:
       - "deps/intel-tee-quote-verification-sys/**"
+      - "deps/memberlist-core/**"
       - ".github/workflows/co-check-vendored.yml"
   pull_request:
     paths:
       - "deps/intel-tee-quote-verification-sys/**"
+      - "deps/memberlist-core/**"
       - ".github/workflows/co-check-vendored.yml"
 
 jobs:
@@ -35,5 +37,26 @@ jobs:
             git status --short -- "$dir"
             git diff -- "$dir"
             echo "::error::$dir does not match Intel's crate plus patches/series. Edit the patches and run update.sh rather than editing $dir."
+            exit 1
+          fi
+
+  memberlist-core:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v6
+
+      - name: Regenerate from the published crate and the patches
+        run: deps/memberlist-core/update.sh
+
+      - name: Fail if generated/ is out of date
+        run: |
+          dir=deps/memberlist-core/generated
+          if [ -n "$(git status --porcelain -- "$dir")" ]; then
+            git status --short -- "$dir"
+            git diff -- "$dir"
+            echo "::error::$dir does not match the published crate plus patches/series. Edit the patches and run update.sh rather than editing $dir."
             exit 1
           fi
