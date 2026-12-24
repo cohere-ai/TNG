@@ -5,6 +5,7 @@ use crate::{
     tunnel::{
         egress::{protocol::ohttp::security::OHttpSecurityLayer, stream_manager::NextStream},
         ra_context::RaContext,
+        service_metrics::OhttpMetrics,
         utils::direct_forward::DirectForwardTrafficDetector,
     },
     CommonStreamTrait, TokioRuntime,
@@ -26,6 +27,7 @@ impl OHttpStreamDecoder {
     pub async fn new(
         ra_context: Arc<RaContext>,
         ohttp_args: OHttpArgs,
+        metrics: OhttpMetrics,
         direct_forward_detector: Option<DirectForwardTrafficDetector>,
         runtime: TokioRuntime,
     ) -> Result<Self> {
@@ -34,6 +36,7 @@ impl OHttpStreamDecoder {
                 OHttpSecurityLayer::new(
                     ra_context,
                     ohttp_args,
+                    metrics,
                     direct_forward_detector,
                     runtime.clone(),
                 )

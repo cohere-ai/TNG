@@ -17,6 +17,7 @@ use crate::tunnel::egress::protocol::ohttp::security::key_manager::{
 };
 use crate::tunnel::ohttp::protocol::HpkeKeyConfig;
 use crate::tunnel::ra_context::RaContext;
+use crate::tunnel::service_metrics::OhttpMetrics;
 use crate::tunnel::utils::maybe_cached::MaybeCached;
 use crate::TokioRuntime;
 
@@ -42,6 +43,8 @@ pub struct OhttpServerApi {
     /// and reused for subsequent client requests to avoid expensive re-attestation.
     /// The cache automatically refreshes based on configured refresh strategy.
     passport_cache: Arc<OnceCell<MaybeCached<KeyConfigSnapshot, TngError>>>,
+    /// Counts decrypted requests by KEM and AEAD
+    metrics: OhttpMetrics,
 }
 
 impl OhttpServerApi {
@@ -51,6 +54,7 @@ impl OhttpServerApi {
     pub async fn new(
         ra_context: Arc<RaContext>,
         key: KeyArgs,
+        metrics: OhttpMetrics,
         runtime: TokioRuntime,
     ) -> Result<Self, TngError> {
         // Create key manager based on configuration
@@ -119,6 +123,7 @@ impl OhttpServerApi {
             ra_context,
             key_manager,
             passport_cache,
+            metrics,
         })
     }
 }
@@ -174,6 +179,7 @@ mod tests {
                 KeyArgs::SelfGenerated {
                     rotation_interval: 3600,
                 },
+                OhttpMetrics::noop(),
                 runtime.clone(),
             )
             .await?;
@@ -236,7 +242,13 @@ mod tests {
             &runtime,
         )
         .await?;
-        let api = OhttpServerApi::new(Arc::new(ra_context), key_args, runtime.clone()).await?;
+        let api = OhttpServerApi::new(
+            Arc::new(ra_context),
+            key_args,
+            OhttpMetrics::noop(),
+            runtime.clone(),
+        )
+        .await?;
         assert!(api.passport_cache.get().is_some(), "snapshot not built");
 
         drop(api);
@@ -266,6 +278,7 @@ mod tests {
                 KeyArgs::SelfGenerated {
                     rotation_interval: 2,
                 },
+                OhttpMetrics::noop(),
                 runtime,
             )
             .await?;
