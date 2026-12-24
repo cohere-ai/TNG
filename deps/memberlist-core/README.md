@@ -52,8 +52,10 @@ Never edit `generated/`. Change the patches, then run `./update.sh`, which rebui
 
 To edit a patch, `./update.sh --keep /tmp/memberlist-core` leaves a git repository with
 the published crate as the first commit and one commit per patch. Amend or rebase there,
-then export the series again (the command is in `update.sh`).
+then export the series again (the command is in `update.sh`). If a patch was added, removed or
+renamed, update `patches/series` and delete the old file; `update.sh` refuses a patch the
+series does not list.
 
 To move to a new release, update `CRATE_VERSION`, `CRATE_SHA256` (the checksum Cargo.lock
-would record for it) and `UPSTREAM_REV` in `update.sh`, then run `./update.sh` and resolve any patch that no longer
-applies.
+would record for it) and `UPSTREAM_REV` in `update.sh`, then run `./update.sh` and resolve
+any patch that no longer applies.

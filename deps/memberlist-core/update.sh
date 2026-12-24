@@ -31,6 +31,10 @@ case $# in
   2) [ "$1" = --keep ] || { echo "usage: $0 [--keep DIR]" >&2; exit 2; }; keep=$2 ;;
   *) echo "usage: $0 [--keep DIR]" >&2; exit 2 ;;
 esac
+if [ -n "$keep" ] && [ -e "$keep" ]; then
+  echo "update.sh: $keep already exists" >&2
+  exit 1
+fi
 
 # The commits below are scratch and never pushed, so never sign them.
 scratch_git() {
@@ -59,6 +63,12 @@ while IFS= read -r patch; do
   case $patch in "" | "#"*) continue ;; esac
   patches+=("$here/patches/$patch")
 done <"$here/patches/series"
+# A patch missing from the series would be skipped without a word.
+for patch in "$here"/patches/*.patch; do
+  case " ${patches[*]} " in *" $patch "*) ;; *)
+    echo "update.sh: $(basename "$patch") is not in patches/series" >&2; exit 1 ;;
+  esac
+done
 git -C "$work" init -q
 git -C "$work" add -A
 scratch_git commit -q -m "$CRATE $CRATE_VERSION from crates.io"
@@ -67,7 +77,6 @@ if [ ${#patches[@]} -gt 0 ]; then
 fi
 
 if [ -n "$keep" ]; then
-  rm -rf "$keep"
   cp -R "$work" "$keep"
 fi
 
@@ -83,10 +92,11 @@ echo "$LICENSE_SHA256  $work/licenses/memberlist.txt" | shasum -a 256 -c -s - ||
 # MPL-2.0 3.2(a): tell recipients of the binary where the modified files' source is.
 cat >"$work/licenses/NOTICE.txt" <<EOF
 This software includes a modified version of memberlist-core $CRATE_VERSION
-($UPSTREAM_URL), licensed under the Mozilla Public License 2.0, whose text is
-in memberlist.txt. The modified source code, and the patches applied to the
-published crate, are available at
-https://github.com/cohere-ai/TNG/tree/cohere/deps/memberlist-core
+($UPSTREAM_URL),
+licensed under the Mozilla Public License 2.0, whose text is in memberlist.txt.
+The modified source code, and the patches applied to the published crate, are
+available at https://github.com/cohere-ai/TNG, in deps/memberlist-core at the
+tag or commit this build was made from.
 EOF
 
 cat >"$work/DO-NOT-EDIT.md" <<EOF

@@ -60,4 +60,3 @@ jobs:
             echo "::error::$dir does not match the published crate plus patches/series. Edit the patches and run update.sh rather than editing $dir."
             exit 1
           fi
-
