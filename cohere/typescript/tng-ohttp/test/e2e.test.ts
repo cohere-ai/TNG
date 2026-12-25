@@ -107,9 +107,11 @@ const config :Workerd.Config = (
 });
 
 after(() => {
-  if (workerd?.pid) process.kill(-workerd.pid);
   tng?.kill();
   upstream?.close();
+  try {
+    if (workerd?.pid) process.kill(-workerd.pid);
+  } catch {} // already exited
 });
 
 async function retry(attempt: () => Promise<void>) {
@@ -171,7 +173,7 @@ for (const [runtime, via] of Object.entries(runtimes)) {
 
   test(`${runtime}: decodes a compressed response once`, async () => {
     const res = await via(new Request(`${egressUrl}/gzip`));
-    assert.deepEqual(await res.json(), { acceptEncoding: "gzip, deflate, br" });
+    assert.deepEqual(await res.json(), { acceptEncoding: "gzip, br" });
   });
 
   test(`${runtime}: streams the response as the upstream sends it`, async () => {

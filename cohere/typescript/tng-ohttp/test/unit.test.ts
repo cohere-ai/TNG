@@ -146,7 +146,7 @@ test("asks for and decodes compressed responses, as fetch does", async () => {
     const body = new Response("hello").body!.pipeThrough(new CompressionStream(format as CompressionFormat));
     const answer = new Response(body, { headers: { "content-encoding": coding, "content-length": "99" } });
     const { inner, opened } = await roundTrip(answer, { request: request.clone() });
-    assert.ok(inner.includes("\x0faccept-encoding\x11gzip, deflate, br"), JSON.stringify(inner));
+    assert.ok(inner.includes("\x0faccept-encoding\x08gzip, br"), JSON.stringify(inner));
     assert.equal(opened.headers.get("content-encoding"), null);
     assert.equal(opened.headers.get("content-length"), null);
     assert.equal(await opened.text(), "hello", coding);

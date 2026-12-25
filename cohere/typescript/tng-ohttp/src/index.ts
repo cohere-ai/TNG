@@ -78,9 +78,12 @@ export async function seal(keyConfigList: Uint8Array, request: Request): Promise
     keyConfig: config,
     encoding: createChunkedEncoding(),
   });
-  // Like `fetch`, ask only for the content codings `open` can decode.
+  // Like `fetch`, ask only for content codings `open` decodes. Not `deflate`: some servers send
+  // raw deflate under that name, which `DecompressionStream` can't read. A `deflate` response
+  // that follows RFC 9110 (zlib-wrapped) is still decoded.
   const headers = new Headers(request.headers);
-  headers.set("accept-encoding", [...supportedDecoders().keys()].filter((c) => c !== "x-gzip").join(", "));
+  const accepted = [...supportedDecoders().keys()].filter((c) => c === "gzip" || c === "br");
+  headers.set("accept-encoding", accepted.join(", "));
   const encoded = encodeRequest(request, headers);
   let context;
   try {
