@@ -43,7 +43,7 @@ async function roundTrip(
   });
   const prefixLength = 4 + new DataView(body.buffer).getUint32(0);
   const context = await gateway.decapsulateRequest([body.subarray(prefixLength)]);
-  const inner = new TextDecoder().decode(await bytes(context.body));
+  const inner = Array.from(await bytes(context.body), (b) => String.fromCharCode(b)).join(""); // byte for byte
   const source = answer instanceof Response ? encodeResponse(answer) : [answer];
   const sealed = await bytes((await context.encapsulateResponse(source)).body);
   const reply = new Response(tamper(sealed), {
@@ -117,17 +117,40 @@ test("exactly one Host is sent even when Connection names it", async () => {
   }
 });
 
-test("hop-by-hop response fields are dropped and repeated ones kept", async () => {
+test("header values keep their bytes both ways", async () => {
+  const request = new Request("https://egress.test/", { headers: { "x-name": "\u00e9" } });
+  const { inner } = await roundTrip(new Response("ok"), { request });
+  assert.ok(inner.includes("\x06x-name\x01\xe9"), JSON.stringify(inner)); // E9, not UTF-8's C3 A9
+});
+
+test("hop-by-hop response fields are dropped, and others kept as they are", async () => {
   const field = (name: string, value: string) => `${String.fromCharCode(name.length)}${name}${String.fromCharCode(value.length)}${value}`;
   // Indeterminate response: status 200, fields, terminator, one 2-byte chunk, end of content and trailers.
   const raw = "\x03\x40\xc8" + field("transfer-encoding", "chunked") + field("connection", "keep-alive") + field("x-a", "b") +
-    field("set-cookie", "a=1") + field("set-cookie", "b=2") + "\x00\x02ok\x00\x00";
+    field("set-cookie", "a=1") + field("set-cookie", "b=2") +
+    field("x-latin1", "\xe9") + field("x-utf8", "\xe6\x97\xa5") + // a raw E9 byte, and the UTF-8 bytes of 日
+    "\x00\x02ok\x00\x00";
   const { opened } = await roundTrip(Uint8Array.from(raw, (c) => c.charCodeAt(0)));
   assert.equal(opened.headers.get("transfer-encoding"), null);
   assert.equal(opened.headers.get("connection"), null);
   assert.equal(opened.headers.get("x-a"), "b");
   assert.deepEqual(opened.headers.getSetCookie(), ["a=1", "b=2"]); // repeated fields are kept
+  assert.equal(opened.headers.get("x-latin1"), "\xe9");
+  assert.equal(opened.headers.get("x-utf8"), "\xe6\x97\xa5");
   assert.equal(await opened.text(), "ok");
+});
+
+test("asks for and decodes compressed responses, as fetch does", async () => {
+  const request = new Request("https://egress.test/", { headers: { "accept-encoding": "zstd" } });
+  for (const [coding, format] of [["gzip", "gzip"], ["deflate", "deflate"], ["br", "brotli"]] as const) {
+    const body = new Response("hello").body!.pipeThrough(new CompressionStream(format as CompressionFormat));
+    const answer = new Response(body, { headers: { "content-encoding": coding, "content-length": "99" } });
+    const { inner, opened } = await roundTrip(answer, { request: request.clone() });
+    assert.ok(inner.includes("\x0faccept-encoding\x11gzip, deflate, br"), JSON.stringify(inner));
+    assert.equal(opened.headers.get("content-encoding"), null);
+    assert.equal(opened.headers.get("content-length"), null);
+    assert.equal(await opened.text(), "hello", coding);
+  }
 });
 
 test("a 204, or the response to a HEAD, opens with no body", async () => {

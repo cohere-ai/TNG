@@ -22,7 +22,9 @@ jobs:
       - uses: actions/setup-node@v6
         with:
           node-version: 24
-      - run: npm ci
+      # Dev dependencies' install scripts (esbuild, workerd) aren't needed to build, so none run in
+      # the job that attests the tarball.
+      - run: npm ci --ignore-scripts
       # The package takes TNG's version, like the Python packages.
       - name: Pack
         run: |

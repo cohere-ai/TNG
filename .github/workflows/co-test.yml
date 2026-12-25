@@ -274,7 +274,7 @@ jobs:
               # The end-to-end tests run against an egress built from this commit.
               cargo build -p tng --bin tng
               cd /workspace/cohere/typescript/tng-ohttp
-              npm ci
+              npm ci --ignore-scripts
               npm run build
               npm test
               TNG_BIN=/workspace/target/debug/tng npm run test:e2e

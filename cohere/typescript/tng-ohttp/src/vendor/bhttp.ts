@@ -9,6 +9,9 @@
 // - `encodeRequest` leaves scheme and authority empty and always sends one `Host` field: the
 //   caller's, or else the URL's authority, as TNG's ingress does.
 // - Decoding drops hop-by-hop fields instead of failing, since TNG's egress passes them on.
+// - Strings map characters to bytes one to one instead of using UTF-8, so header values, which
+//   are byte strings, keep their bytes.
+// - `encodeRequest` takes the headers to send, so `seal` can set `Accept-Encoding`.
 //
 // Code that Cohere added or changed in behavior is marked with "Cohere:" comments.
 
@@ -24,8 +27,6 @@ import {
 } from "./streams.ts";
 
 const MAX_FIELDS_SIZE = 65536;
-const textEncoder = new TextEncoder();
-const textDecoder = new TextDecoder("utf-8", { fatal: true });
 const HOP_BY_HOP = new Set([
   "connection",
   "keep-alive",
@@ -47,8 +48,12 @@ function parseValue<T>(parse: () => T): T {
   }
 }
 
+// Cohere: upstream encodes and decodes UTF-8. Header values are byte strings, one character per
+// byte, so UTF-8 changed `é` (E9) into C3 A9 and failed responses with bytes that aren't valid
+// UTF-8. Map characters to bytes one to one instead, as `Headers` does. Not `TextDecoder("latin1")`,
+// which is Windows-1252 and changes bytes 80-9F. Methods and paths are ASCII either way.
 function string(value: string): Uint8Array {
-  const bytes = textEncoder.encode(value);
+  const bytes = Uint8Array.from(value, (c) => c.charCodeAt(0));
   return concat([encodeInteger(bytes.length), bytes]);
 }
 
@@ -74,7 +79,8 @@ function fields(headers: Headers, host?: string): Uint8Array {
 }
 
 /** Encode indeterminate-length binary HTTP without buffering the body. */
-export function encodeRequest(request: Request): ReadableStream<Uint8Array> {
+// Cohere: added `headers`, sent in place of `request.headers`.
+export function encodeRequest(request: Request, headers = request.headers): ReadableStream<Uint8Array> {
   const url = new URL(request.url);
   // Cohere: upstream writes the URL's scheme and authority and no `Host` field. TNG's egress
   // turns that into an absolute-form request target with no `Host` header, which strict HTTP/1.1
@@ -86,7 +92,7 @@ export function encodeRequest(request: Request): ReadableStream<Uint8Array> {
     string(""),
     string(""),
     string(url.pathname + url.search),
-    fields(request.headers, request.headers.get("host") ?? url.host),
+    fields(headers, headers.get("host") ?? url.host),
   ]);
   return encode(control, request.body);
 }
@@ -132,7 +138,7 @@ async function readString(reader: ByteReader, size?: number): Promise<string> {
     throw new OhttpError("Binary HTTP field too large");
   }
   const bytes = await reader.read(length);
-  return parseValue(() => textDecoder.decode(bytes));
+  return Array.from(bytes, (b) => String.fromCharCode(b)).join(""); // Cohere: see `string`
 }
 
 async function readFields(

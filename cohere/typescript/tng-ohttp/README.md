@@ -9,10 +9,11 @@ Browsers aren't currently supported: most can't upload a streamed body. Use `tng
 
 ## Install
 
-Each TNG release attaches the package to its GitHub release:
+Each TNG release, from the first one after 2.1.0, attaches the package to its GitHub release.
+Replace `<version>` with that release's version:
 
 ```sh
-npm install https://github.com/cohere-ai/tng/releases/download/v2.1.0/cohere-tng-ohttp-2.1.0.tgz
+npm install https://github.com/cohere-ai/tng/releases/download/v<version>/cohere-tng-ohttp-<version>.tgz
 ```
 
 ## Use

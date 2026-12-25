@@ -10,6 +10,7 @@ import { mkdtempSync, writeFileSync } from "node:fs";
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
+import { gzipSync } from "node:zlib";
 import { join } from "node:path";
 import { after, before, test } from "node:test";
 import { build } from "esbuild";
@@ -35,6 +36,11 @@ before(async () => {
         await new Promise((r) => setTimeout(r, 300));
       }
       return res.end();
+    }
+    if (req.url === "/gzip") {
+      // Compressed whatever the request asked for.
+      res.writeHead(200, { "content-type": "application/json", "content-encoding": "gzip" });
+      return res.end(gzipSync(JSON.stringify({ acceptEncoding: req.headers["accept-encoding"] })));
     }
     if (req.url === "/too-many") {
       res.writeHead(429, { "content-type": "application/json" });
@@ -94,12 +100,14 @@ const config :Workerd.Config = (
   ],
   sockets = [(name = "http", address = "127.0.0.1:${workerdPort}", http = (), service = "main")],
 );`);
-  workerd = spawn("node_modules/.bin/workerd", ["serve", join(dir, "config.capnp")], { stdio: "inherit" });
+  // Without install scripts, `.bin/workerd` is a Node launcher that starts the binary, so it runs
+  // in its own process group, which `after` stops as a whole.
+  workerd = spawn("node_modules/.bin/workerd", ["serve", join(dir, "config.capnp")], { stdio: "inherit", detached: true });
   await retry(async () => assert.equal((await fetch(`${workerdUrl}/echo`)).status, 200));
 });
 
 after(() => {
-  workerd?.kill();
+  if (workerd?.pid) process.kill(-workerd.pid);
   tng?.kill();
   upstream?.close();
 });
@@ -159,6 +167,11 @@ for (const [runtime, via] of Object.entries(runtimes)) {
       host: runtime === "node" ? "api.example.com:8080" : new URL(workerdUrl).host,
       length: 80_000,
     });
+  });
+
+  test(`${runtime}: decodes a compressed response once`, async () => {
+    const res = await via(new Request(`${egressUrl}/gzip`));
+    assert.deepEqual(await res.json(), { acceptEncoding: "gzip, deflate, br" });
   });
 
   test(`${runtime}: streams the response as the upstream sends it`, async () => {

@@ -25,6 +25,24 @@ const AEADS = [
   { id: 0x0001, create: () => new Aes128Gcm() },
 ];
 
+// The content codings `open` decodes, as `fetch` does, mapped to `DecompressionStream` formats.
+// Only those this runtime supports are used (brotli is newer). Checked on first use, since
+// Workers don't allow creating streams while a module loads.
+let decoders: Map<string, CompressionFormat> | undefined;
+function supportedDecoders(): Map<string, CompressionFormat> {
+  const all = { gzip: "gzip", "x-gzip": "gzip", deflate: "deflate", br: "brotli" };
+  return (decoders ??= new Map(
+    Object.entries(all).filter(([, format]) => {
+      try {
+        new DecompressionStream(format as CompressionFormat);
+        return true;
+      } catch {
+        return false;
+      }
+    }) as [string, CompressionFormat][],
+  ));
+}
+
 /** A sealed request and the means to open its response. */
 export interface Sealed {
   /** The encrypted request: a POST to `/` on the inner request's origin. */
@@ -60,7 +78,10 @@ export async function seal(keyConfigList: Uint8Array, request: Request): Promise
     keyConfig: config,
     encoding: createChunkedEncoding(),
   });
-  const encoded = encodeRequest(request);
+  // Like `fetch`, ask only for the content codings `open` can decode.
+  const headers = new Headers(request.headers);
+  headers.set("accept-encoding", [...supportedDecoders().keys()].filter((c) => c !== "x-gzip").join(", "));
+  const encoded = encodeRequest(request, headers);
   let context;
   try {
     context = await client.encapsulateRequest(encoded);
@@ -97,9 +118,26 @@ export async function seal(keyConfigList: Uint8Array, request: Request): Promise
       if (!response.ok || type !== RESPONSE_CONTENT_TYPE || !response.body) {
         throw new TngGatewayError(response);
       }
-      return decodeResponse(await context.decapsulateResponse(response.body), request.method);
+      return decompress(await decodeResponse(await context.decapsulateResponse(response.body), request.method));
     },
   };
+}
+
+/** Decodes a compressed body as it is read, as `fetch` does. Other codings are left as they are. */
+function decompress(response: Response): Response {
+  const codings = (response.headers.get("content-encoding") ?? "").split(",")
+    .map((c) => c.trim().toLowerCase())
+    .filter((c) => c && c !== "identity");
+  const formats = supportedDecoders();
+  if (!response.body || !codings.length || !codings.every((c) => formats.has(c))) return response;
+  let body = response.body;
+  for (const coding of codings.reverse()) {
+    body = body.pipeThrough(new DecompressionStream(formats.get(coding)!));
+  }
+  const headers = new Headers(response.headers);
+  headers.delete("content-encoding");
+  headers.delete("content-length");
+  return new Response(body, { status: response.status, headers });
 }
 
 /** Parses an `application/ohttp-keys` list (RFC 9458), skipping KEMs this package doesn't use. */
