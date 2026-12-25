@@ -25,7 +25,7 @@ async function bytes(body: ReadableStream<Uint8Array> | null): Promise<Uint8Arra
 async function roundTrip(
   answer: Response | Uint8Array,
   {
-    cut = 0,
+    tamper = (sealed: Uint8Array) => sealed,
     request = new Request("https://egress.test/v1/echo", { method: "POST", body: "hi" }),
     keyList = keys,
     aead = new Aes256Gcm() as Aes256Gcm | Chacha20Poly1305, // the one AEAD the gateway accepts
@@ -46,7 +46,7 @@ async function roundTrip(
   const inner = new TextDecoder().decode(await bytes(context.body));
   const source = answer instanceof Response ? encodeResponse(answer) : [answer];
   const sealed = await bytes((await context.encapsulateResponse(source)).body);
-  const reply = new Response(sealed.subarray(0, sealed.length - cut), {
+  const reply = new Response(tamper(sealed), {
     headers: { "content-type": "message/ohttp-chunked-res" },
   });
   return { outer, body, inner, opened: await open(reply) };
@@ -67,22 +67,29 @@ function trackedBody(chunks: Uint8Array[] = []) {
 }
 
 test("prefers X-Wing and AES-256-GCM, adds TNG's key hint and outer headers, and opens the response", async () => {
-  const { outer, body, inner, opened } = await roundTrip(new Response("hello", { status: 201 }));
+  const request = new Request("https://egress.test/v1/echo", { method: "POST", headers: { authorization: "Bearer secret" }, body: "hi" });
+  const big = "x".repeat(40_000); // more than one 16 KiB chunk
+  const { outer, body, inner, opened } = await roundTrip(new Response(big, { status: 201 }), { request });
   assert.equal(outer.url, "https://egress.test/");
   assert.equal(outer.method, "POST");
   assert.equal(outer.redirect, "manual");
   assert.equal(outer.headers.get("x-tng-ohttp-api"), "/tng/tunnel");
   assert.equal(outer.headers.get("content-type"), "message/ohttp-chunked-req");
+  assert.deepEqual([...outer.headers.keys()], ["content-type", "x-tng-ohttp-api"]); // nothing from the inner request
   assert.deepEqual(body.subarray(0, 10), Uint8Array.of(0x00, 0x00, 0x04, 0xc6, 0x1a, 0xc3, 0x09, 0x0a, 0xc0, 0x09));
   assert.deepEqual(body.subarray(10, 10 + 1216), publicKey);
   // BHTTP: indeterminate request, POST, empty scheme and authority, path, then Host first.
   assert.ok(inner.startsWith("\x02\x04POST\x00\x00\x08/v1/echo\x04host\x0begress.test"), JSON.stringify(inner));
+  assert.ok(inner.includes("\x0dauthorization\x0dBearer secret"), JSON.stringify(inner));
   assert.equal(opened.status, 201);
-  assert.equal(await opened.text(), "hello");
+  assert.equal(await opened.text(), big);
 });
 
-test("falls back to X25519 when the list has no X-Wing key", async () => {
-  const { request } = await seal(concat([p256, x25519]), new Request("https://egress.test/"));
+test("falls back to X25519 when the list has no usable X-Wing key", async () => {
+  const unusableXWing = serializeKeyConfig({ keyId: 7, kem: 0x647a, publicKey, cipherSuites: [{ kdf: 2, aead: 2 }] });
+  // A view into a larger buffer, as callers may pass, checks that offsets are respected.
+  const list = concat([Uint8Array.of(0xff, 0xff), p256, unusableXWing, x25519]).subarray(2);
+  const { request } = await seal(list, new Request("https://egress.test/"));
   const body = await bytes(request.body);
   assert.deepEqual(body.subarray(0, 8), Uint8Array.of(0x00, 0x00, 0x00, 0x24, 0x1a, 0x22, 0x0a, 0x20));
   assert.deepEqual(body.subarray(8, 40), new Uint8Array(32).fill(9));
@@ -110,26 +117,39 @@ test("exactly one Host is sent even when Connection names it", async () => {
   }
 });
 
-test("hop-by-hop response fields are dropped", async () => {
+test("hop-by-hop response fields are dropped and repeated ones kept", async () => {
   const field = (name: string, value: string) => `${String.fromCharCode(name.length)}${name}${String.fromCharCode(value.length)}${value}`;
   // Indeterminate response: status 200, fields, terminator, one 2-byte chunk, end of content and trailers.
-  const raw = "\x03\x40\xc8" + field("transfer-encoding", "chunked") + field("connection", "keep-alive") + field("x-a", "b") + "\x00\x02ok\x00\x00";
+  const raw = "\x03\x40\xc8" + field("transfer-encoding", "chunked") + field("connection", "keep-alive") + field("x-a", "b") +
+    field("set-cookie", "a=1") + field("set-cookie", "b=2") + "\x00\x02ok\x00\x00";
   const { opened } = await roundTrip(Uint8Array.from(raw, (c) => c.charCodeAt(0)));
   assert.equal(opened.headers.get("transfer-encoding"), null);
   assert.equal(opened.headers.get("connection"), null);
   assert.equal(opened.headers.get("x-a"), "b");
+  assert.deepEqual(opened.headers.getSetCookie(), ["a=1", "b=2"]); // repeated fields are kept
   assert.equal(await opened.text(), "ok");
 });
 
-test("a 204 response opens with no body", async () => {
-  const { opened } = await roundTrip(new Response(null, { status: 204 }));
-  assert.equal(opened.status, 204);
-  assert.equal(opened.body, null);
+test("a 204, or the response to a HEAD, opens with no body", async () => {
+  for (const [status, method] of [[204, "GET"], [200, "HEAD"]] as const) {
+    const request = new Request("https://egress.test/", { method });
+    const { opened } = await roundTrip(new Response(null, { status }), { request });
+    assert.equal(opened.status, status);
+    assert.equal(opened.body, null);
+  }
 });
 
-test("a truncated response fails when its body is read", async () => {
-  const { opened } = await roundTrip(new Response("hello"), { cut: 1 });
-  await assert.rejects(opened.text());
+test("a truncated or tampered response fails when its body is read", async () => {
+  // The last 17 bytes are the empty final chunk, so cutting them leaves a response that is
+  // complete apart from the chunk that proves it ended.
+  for (const tamper of [
+    (b: Uint8Array) => b.subarray(0, b.length - 1),
+    (b: Uint8Array) => b.subarray(0, b.length - 17),
+    (b: Uint8Array) => b.map((x, i) => (i === b.length - 20 ? x ^ 1 : x)),
+  ]) {
+    const { opened } = await roundTrip(new Response("hello"), { tamper });
+    await assert.rejects(opened.text(), OhttpError);
+  }
 });
 
 test("malformed or unusable key lists are refused", async () => {
@@ -137,6 +157,7 @@ test("malformed or unusable key lists are refused", async () => {
   const withSuites = (length: number, extra: number[]) =>
     concat([Uint8Array.of(0, 3 + 32 + 2 + extra.length, 1, 0x00, 0x20), new Uint8Array(32), Uint8Array.of(0, length, ...extra)]);
   for (const [name, list] of Object.entries({
+    "empty list": new Uint8Array(),
     "no usable KEM": p256,
     "unsupported KDF": unsupportedKdf,
     "truncated length": Uint8Array.of(0),
@@ -149,11 +170,16 @@ test("malformed or unusable key lists are refused", async () => {
 });
 
 test("an answer that isn't an encrypted response is a TngGatewayError", async () => {
-  for (const response of [new Response("key not found", { status: 422 }), new Response(null, { status: 303 })]) {
+  for (const response of [
+    new Response("key not found", { status: 422 }),
+    new Response(null, { status: 303 }),
+    new Response("<html>", { headers: { "content-type": "text/html" } }), // a proxy's 200
+  ]) {
     const { open } = await seal(xwing, new Request("https://egress.test/"));
     await assert.rejects(open(response), (error: unknown) => {
       assert.ok(error instanceof TngGatewayError);
       assert.equal(error.response, response);
+      assert.equal(response.bodyUsed, false); // left for the caller to read
       return true;
     });
   }

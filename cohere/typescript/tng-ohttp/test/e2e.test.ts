@@ -1,12 +1,14 @@
 // Runs `seal` against a real TNG egress, with keys from a tng-ingress's
 // `GET /.well-known/ohttp-gateway`, as callers get them. TNG_BIN is the `tng` binary to launch.
-// Both run with `no_ra`, so attestation isn't covered.
+// Both run with `no_ra`, so attestation isn't covered. The package is imported by name, so this
+// runs the built `dist/` through `package.json`'s exports, as installs do (`npm run test:e2e`
+// builds first).
 import assert from "node:assert/strict";
 import { type ChildProcess, spawn } from "node:child_process";
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { after, before, test } from "node:test";
-import { seal, TngGatewayError } from "../src/index.ts";
+import { seal, TngGatewayError } from "cohere-tng-ohttp";
 
 const TNG_BIN = process.env.TNG_BIN;
 
@@ -14,6 +16,7 @@ let upstream: Server;
 let tng: ChildProcess;
 let egressUrl: string;
 let keys: Uint8Array;
+let upstreamGotData = () => {};
 
 before(async () => {
   assert.ok(TNG_BIN, "set TNG_BIN to the tng binary");
@@ -31,7 +34,10 @@ before(async () => {
       return res.end('{"message":"slow down"}');
     }
     let length = 0;
-    for await (const chunk of req) length += chunk.length;
+    for await (const chunk of req) {
+      length += chunk.length;
+      upstreamGotData();
+    }
     res.writeHead(200, { "content-type": "application/json", "x-test": "a" });
     res.end(JSON.stringify({ line: `${req.method} ${req.url} HTTP/${req.httpVersion}`, host: req.headers.host, length }));
   });
@@ -79,13 +85,17 @@ async function send(request: Request, keyList = keys): Promise<Response> {
   return open(await fetch(outer));
 }
 
-test("streams a request body; the upstream gets an origin-form request with the caller's Host", async () => {
-  const chunk = new Uint8Array(40_000).fill(97);
+test("streams a request body; the upstream gets an origin-form request with the caller's Host", { timeout: 10_000 }, async () => {
+  // The second chunk is only produced once the upstream has received data, so this completes
+  // only if the body is sealed and sent as it is read, not buffered first.
+  const received = new Promise<void>((resolve) => (upstreamGotData = resolve));
+  const chunks = [new Uint8Array(40_000).fill(97), new Uint8Array(40_000).fill(98)];
+  let next = 0;
   const body = new ReadableStream({
-    start(c) {
-      c.enqueue(chunk);
-      c.enqueue(chunk);
-      c.close();
+    async pull(c) {
+      if (next === 1) await received;
+      if (next < chunks.length) c.enqueue(chunks[next++]);
+      else c.close();
     },
   });
   const res = await send(

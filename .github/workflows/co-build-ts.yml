@@ -29,6 +29,12 @@ jobs:
           version=$(awk -F'"' '/^version = "/ { print $2; exit }' "$GITHUB_WORKSPACE/Cargo.toml")
           npm version "$version" --no-git-tag-version
           npm pack
+      # Install the tarball as a user would, and import it, to catch a broken `files` or `exports`.
+      - name: Smoke test the tarball
+        run: |
+          tarball=$(realpath ./*.tgz)
+          cd "$RUNNER_TEMP" && npm init -y >/dev/null && npm install "$tarball"
+          node -e 'import("cohere-tng-ohttp").then((m) => { if (typeof m.seal !== "function") process.exit(1); })'
       - uses: actions/attest@v4
         with:
           subject-path: cohere/typescript/tng-ohttp/*.tgz

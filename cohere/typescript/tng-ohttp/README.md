@@ -3,7 +3,7 @@
 Seals HTTP requests for a TNG egress with OHTTP and opens its streamed responses, in TNG's
 tunnel format. For TypeScript code that talks to a TNG egress directly, without running
 tng-ingress or keeping any key state, in environments such as Node 22.18+ and Cloudflare Workers.
-Browsers aren't supported: most can't upload a streamed body. Use `tng-wasm` there.
+Browsers aren't currently supported: most can't upload a streamed body. Use `tng-wasm` there.
 
 **Preview.** The API may change before 1.0.
 
