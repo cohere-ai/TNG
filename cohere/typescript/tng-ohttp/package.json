@@ -38,6 +38,8 @@
     "@hpke/ohttp": "0.2.0"
   },
   "devDependencies": {
-    "typescript": "5.9.3"
+    "esbuild": "0.28.2",
+    "typescript": "5.9.3",
+    "workerd": "1.20261223.1"
   }
 }

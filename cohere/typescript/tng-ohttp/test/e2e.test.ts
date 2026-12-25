@@ -2,19 +2,26 @@
 // `GET /.well-known/ohttp-gateway`, as callers get them. TNG_BIN is the `tng` binary to launch.
 // Both run with `no_ra`, so attestation isn't covered. The package is imported by name, so this
 // runs the built `dist/` through `package.json`'s exports, as installs do (`npm run test:e2e`
-// builds first).
+// builds first). The streaming tests also run through a Worker in workerd, Cloudflare Workers'
+// runtime (test/worker.ts).
 import assert from "node:assert/strict";
 import { type ChildProcess, spawn } from "node:child_process";
+import { mkdtempSync, writeFileSync } from "node:fs";
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { after, before, test } from "node:test";
+import { build } from "esbuild";
 import { seal, TngGatewayError } from "cohere-tng-ohttp";
 
 const TNG_BIN = process.env.TNG_BIN;
 
 let upstream: Server;
 let tng: ChildProcess;
+let workerd: ChildProcess;
 let egressUrl: string;
+let workerdUrl: string;
 let keys: Uint8Array;
 let upstreamGotData = () => {};
 
@@ -61,70 +68,110 @@ before(async () => {
   };
   tng = spawn(TNG_BIN!, ["launch", "--config-content", JSON.stringify(config)], { stdio: "inherit" });
 
+  const keysUrl = `http://127.0.0.1:${ingressPort}/.well-known/ohttp-gateway`;
+  await retry(async () => {
+    const res = await fetch(keysUrl);
+    assert.equal(res.status, 200, await res.clone().text());
+    assert.equal(res.headers.get("content-type"), "application/ohttp-keys");
+    keys = new Uint8Array(await res.arrayBuffer());
+  });
+
+  // workerd takes one bundled module, with the egress and key URLs as bindings.
+  const dir = mkdtempSync(join(tmpdir(), "tng-ohttp-workerd-"));
+  await build({ entryPoints: ["test/worker.ts"], bundle: true, format: "esm", outfile: join(dir, "worker.js") });
+  const workerdPort = await freePort();
+  workerdUrl = `http://127.0.0.1:${workerdPort}`;
+  writeFileSync(join(dir, "config.capnp"), `using Workerd = import "/workerd/workerd.capnp";
+const config :Workerd.Config = (
+  services = [
+    (name = "main", worker = (
+      modules = [(name = "worker.js", esModule = embed "worker.js")],
+      compatibilityDate = "2026-12-01",
+      bindings = [(name = "EGRESS_URL", text = "${egressUrl}"), (name = "KEYS_URL", text = "${keysUrl}")],
+      globalOutbound = "net",
+    )),
+    (name = "net", network = (allow = ["local"])),
+  ],
+  sockets = [(name = "http", address = "127.0.0.1:${workerdPort}", http = (), service = "main")],
+);`);
+  workerd = spawn("node_modules/.bin/workerd", ["serve", join(dir, "config.capnp")], { stdio: "inherit" });
+  await retry(async () => assert.equal((await fetch(`${workerdUrl}/echo`)).status, 200));
+});
+
+after(() => {
+  workerd?.kill();
+  tng?.kill();
+  upstream?.close();
+});
+
+async function retry(attempt: () => Promise<void>) {
   for (let i = 0; ; i++) {
     try {
-      const res = await fetch(`http://127.0.0.1:${ingressPort}/.well-known/ohttp-gateway`);
-      assert.equal(res.status, 200, await res.clone().text());
-      assert.equal(res.headers.get("content-type"), "application/ohttp-keys");
-      keys = new Uint8Array(await res.arrayBuffer());
-      break;
+      return await attempt();
     } catch (error) {
       if (i === 50) throw error;
       await new Promise((r) => setTimeout(r, 200));
     }
   }
-});
-
-after(() => {
-  tng?.kill();
-  upstream?.close();
-});
+}
 
 async function send(request: Request, keyList = keys): Promise<Response> {
   const { request: outer, open } = await seal(keyList, request);
   return open(await fetch(outer));
 }
 
-test("streams a request body; the upstream gets an origin-form request with the caller's Host", { timeout: 10_000 }, async () => {
-  // The second chunk is only produced once the upstream has received data, so this completes
-  // only if the body is sealed and sent as it is read, not buffered first.
-  const received = new Promise<void>((resolve) => (upstreamGotData = resolve));
-  const chunks = [new Uint8Array(40_000).fill(97), new Uint8Array(40_000).fill(98)];
-  let next = 0;
-  const body = new ReadableStream({
-    async pull(c) {
-      if (next === 1) await received;
-      if (next < chunks.length) c.enqueue(chunks[next++]);
-      else c.close();
-    },
-  });
-  const res = await send(
-    new Request(`${egressUrl}/echo?x=1`, {
-      method: "POST",
-      headers: { host: "api.example.com:8080" },
-      body,
-      duplex: "half",
-    } as RequestInit),
-  );
-  assert.equal(res.status, 200);
-  assert.equal(res.headers.get("x-test"), "a");
-  assert.deepEqual(await res.json(), {
-    line: "POST /echo?x=1 HTTP/1.1",
-    host: "api.example.com:8080",
-    length: 80_000,
-  });
-});
+// Each request is sealed either here, in Node, or by the Worker in workerd.
+const runtimes: Record<string, (request: Request) => Promise<Response>> = {
+  node: (request) => send(request),
+  workerd: (request) => {
+    const { pathname, search } = new URL(request.url);
+    return fetch(workerdUrl + pathname + search, request);
+  },
+};
 
-test("streams the response as the upstream sends it", async () => {
-  const res = await send(new Request(`${egressUrl}/sse`));
-  const reader = res.body!.getReader();
-  const decoder = new TextDecoder();
-  const first = await reader.read();
-  assert.equal(decoder.decode(first.value), "data: 0\n\n");
-  let rest = "";
-  for (let r = await reader.read(); !r.done; r = await reader.read()) rest += decoder.decode(r.value);
-  assert.equal(rest, "data: 1\n\ndata: 2\n\n");
-});
+for (const [runtime, via] of Object.entries(runtimes)) {
+  test(`${runtime}: streams a request body; the upstream gets an origin-form request with the caller's Host`, { timeout: 10_000 }, async () => {
+    // The second chunk is only produced once the upstream has received data, so this completes
+    // only if the body is sealed and sent as it is read, not buffered first.
+    const received = new Promise<void>((resolve) => (upstreamGotData = resolve));
+    const chunks = [new Uint8Array(40_000).fill(97), new Uint8Array(40_000).fill(98)];
+    let next = 0;
+    const body = new ReadableStream({
+      async pull(c) {
+        if (next === 1) await received;
+        if (next < chunks.length) c.enqueue(chunks[next++]);
+        else c.close();
+      },
+    });
+    const res = await via(
+      new Request(`${egressUrl}/echo?x=1`, {
+        method: "POST",
+        headers: { host: "api.example.com:8080" },
+        body,
+        duplex: "half",
+      } as RequestInit),
+    );
+    assert.equal(res.status, 200);
+    assert.equal(res.headers.get("x-test"), "a");
+    assert.deepEqual(await res.json(), {
+      line: "POST /echo?x=1 HTTP/1.1",
+      // Node's fetch sets Host from the URL, so the Worker gets, and passes on, its own address.
+      host: runtime === "node" ? "api.example.com:8080" : new URL(workerdUrl).host,
+      length: 80_000,
+    });
+  });
+
+  test(`${runtime}: streams the response as the upstream sends it`, async () => {
+    const res = await via(new Request(`${egressUrl}/sse`));
+    const reader = res.body!.getReader();
+    const decoder = new TextDecoder();
+    const first = await reader.read();
+    assert.equal(decoder.decode(first.value), "data: 0\n\n");
+    let rest = "";
+    for (let r = await reader.read(); !r.done; r = await reader.read()) rest += decoder.decode(r.value);
+    assert.equal(rest, "data: 1\n\ndata: 2\n\n");
+  });
+}
 
 test("passes the upstream's error status through", async () => {
   const res = await send(new Request(`${egressUrl}/too-many`, { method: "POST", body: "{}" }));
