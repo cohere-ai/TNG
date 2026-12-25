@@ -58,7 +58,7 @@ If you want to understand more specific deployment methods and configuration exa
 
 ## Release Artifacts
 
-Each release (see the [Releases](https://github.com/cohere-ai/TNG/releases) page) publishes four container images and two Python packages, all built from the same commit. Every image and package carries a build provenance attestation, which you can check with `gh attestation verify <image or file> -R cohere-ai/TNG`.
+Each release (see the [Releases](https://github.com/cohere-ai/TNG/releases) page) publishes four container images, two Python packages and a TypeScript package, all built from the same commit. Every image and package carries a build provenance attestation, which you can check with `gh attestation verify <image or file> -R cohere-ai/TNG`.
 
 | Artifact | Description |
 | --- | --- |
@@ -68,6 +68,7 @@ Each release (see the [Releases](https://github.com/cohere-ai/TNG/releases) page
 | `ghcr.io/cohere-ai/tng-trustee` | Pre-configured OHTTP egress for the background check model: it presents CoCo evidence that clients appraise with an attestation service such as Trustee. |
 | [`cohere-tng`](https://pypi.org/project/cohere-tng/) | Python SDK: an `httpx` transport that OHTTP-encrypts requests and verifies the server's TEE attestation, built as a native Rust extension. See [cohere/python/cohere-tng/README.md](cohere/python/cohere-tng/README.md). |
 | [`conseel`](https://pypi.org/project/conseel/) | Drop-in encrypted transport for AI SDKs such as Cohere's, built on `cohere-tng`. See [cohere/python/conseel/README.md](cohere/python/conseel/README.md). |
+| `cohere-tng-ohttp` | Preview TypeScript package, attached to each release as a `.tgz`. It seals requests for a TNG egress with a key you provide, in environments such as Node and Cloudflare Workers. See [cohere/typescript/tng-ohttp/README.md](cohere/typescript/tng-ohttp/README.md). |
 
 Images are tagged with the release version (for example `1.6.0`) and `latest`. Builds from the `cohere` branch are also published as `cohere` and `sha-<commit>`.
 

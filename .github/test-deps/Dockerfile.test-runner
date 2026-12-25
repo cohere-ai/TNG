@@ -19,4 +19,12 @@ ENV PATH="/root/.cargo/bin:${PATH}"
 ENV CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_LINKER="clang"
 ENV RUSTFLAGS="-C link-arg=-fuse-ld=mold"
 
+# For the TypeScript package's tests. Ubuntu's own nodejs is too old to run TypeScript directly.
+ARG NODE_VERSION=24.18.0
+ARG NODE_SHA256=783130984963db7ba9cbd01089eaf2c2efb055c7c1693c943174b967b3050cb8
+RUN curl -fsSLo /tmp/node.tar.gz "https://nodejs.org/dist/v${NODE_VERSION}/node-v${NODE_VERSION}-linux-x64.tar.gz" \
+    && echo "${NODE_SHA256}  /tmp/node.tar.gz" | sha256sum -c - \
+    && tar -xzf /tmp/node.tar.gz -C /usr/local --strip-components=1 \
+    && rm /tmp/node.tar.gz
+
 WORKDIR /workspace

@@ -12,6 +12,7 @@ This guide is intended for developers who need to modify the TNG source code or 
 - **cohere/docker/**: The Dockerfile for the published container images, plus the default configuration and entrypoints of the ingress and egress images.
 - **cohere/python/cohere-tng/**: The `cohere-tng` Python package, an `httpx` transport built as a native Rust extension with PyO3 and maturin.
 - **cohere/python/conseel/**: The `conseel` Python package, a drop-in encrypted transport for AI SDKs built on `cohere-tng`.
+- **cohere/typescript/tng-ohttp/**: The `cohere-tng-ohttp` TypeScript package, which seals requests for a TNG egress with a key the caller provides.
 - **docs/**: User and development documentation, including the configuration manual (`configuration.md`) and this developer guide.
 
 If you only want to compile and run TNG locally, you can focus on the `tng/` directory. If you need to debug a complete end-to-end scenario (e.g., "HTTP proxy + unidirectional remote attestation"), it is recommended to prioritize running the corresponding `tng-testsuite` case for reproduction.
@@ -197,6 +198,6 @@ Releases are driven by the version in the workspace [Cargo.toml](../Cargo.toml):
 3. `co-release.yml` waits for every other workflow on the commit to succeed, then:
    - publishes the `cohere-tng` and `conseel` wheels that `co-build-python.yml` built for that commit to PyPI,
    - tags the four images built for that commit with the version and `latest`,
-   - creates the `vX.Y.Z` tag and GitHub release.
+   - creates the `vX.Y.Z` tag and GitHub release, with the `cohere-tng-ohttp` tarball that `co-build-ts.yml` built attached.
 
 PyPI uploads cannot be undone. If a release job fails after publishing, use "Re-run failed jobs" on the same run rather than dispatching a new one.
